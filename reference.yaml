@@ -1,0 +1,375 @@
+# Full 19-entity reference configuration for esphome-bresser-weather.
+#
+# Includes:
+#   - 8 raw fields from the Bresser frame (T, H, wind avg/gust/dir, rain
+#     total, RSSI, battery_ok)
+#   - 5 comfort indices computed inline (dewpoint, windchill, heat index,
+#     humidex, perceived/feels-like) using meteo-standard formulas
+#   - 2 wind helpers (Beaufort scale, compass-text direction)
+#   - 4 rainfall windows (1h / 24h / today / yesterday) backed by SNTP
+#     time + persistent globals (survives reboots via NVS)
+#   - SSD1306 OLED display layout for the on-board 0.96" panel
+#
+# Before flashing:
+#   1. cp secrets.example.yaml secrets.yaml → fill in your credentials.
+#   2. Run a discovery flash first (sensor: block empty), read the log
+#      for `RX id=0x...` lines, then replace 0x23921321 below with
+#      *your* sensor ID. See docs/finding-sensor-ids.md.
+
+esphome:
+  name: bresser-test
+  friendly_name: Bresser Test
+
+esp32:
+  board: esp32dev
+  framework:
+    type: arduino
+
+logger:
+  level: DEBUG
+
+api:
+  encryption:
+    key: !secret api_encryption_key
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: "Bresser Setup"
+    password: !secret wifi_ap_password
+captive_portal:
+
+external_components:
+  # Local checkout (this repo on disk):
+  - source: components
+    components: [bresser_weather]
+  # Pulled from GitHub (use this if your config lives outside the repo):
+  # - source: github://magicx78/esphome-bresser-weather
+  #   components: [bresser_weather]
+
+bresser_weather:
+  id: bresser_hub
+  sck_pin: 5
+  miso_pin: 19
+  mosi_pin: 27
+  cs_pin: 18
+  rst_pin: 23
+  dio0_pin: 26
+  dio1_pin: 33
+  decoders: [5in1, 6in1, 7in1]
+
+i2c:
+  sda: GPIO21
+  scl: GPIO22
+  scan: false
+  frequency: 400kHz
+
+font:
+  - file: "gfonts://Roboto"
+    id: font_sm
+    size: 10
+    glyphs: "!%()+,-_.:°/0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz "
+  - file: "gfonts://Roboto"
+    id: font_md
+    size: 14
+    glyphs: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz "
+
+display:
+  - platform: ssd1306_i2c
+    model: "SSD1306 128x64"
+    address: 0x3C
+    update_interval: 2s
+    lambda: |-
+      it.printf(0, 0, id(font_md), "Garten");
+      it.printf(0, 16, id(font_sm), "T:%.1f°C H:%.0f%%",
+                id(garten_temp).state, id(garten_hum).state);
+      it.printf(0, 28, id(font_sm), "Wind: %.1f m/s %.0f°",
+                id(garten_wind_avg).state, id(garten_wind_dir).state);
+      it.printf(0, 40, id(font_sm), "Regen: %.1f mm",
+                id(garten_rain).state);
+      it.printf(0, 52, id(font_sm), "RSSI:%.0fdBm Batt:%.0f",
+                id(garten_rssi).state, id(garten_batt).state);
+
+sensor:
+  - platform: bresser_weather
+    sensor_id: 0x23921321
+    temperature:
+      name: "Garten Temperatur"
+      id: garten_temp
+    humidity:
+      name: "Garten Feuchte"
+      id: garten_hum
+    wind_speed:
+      name: "Wind Mittel"
+      id: garten_wind_avg
+    wind_gust:
+      name: "Wind Böe"
+      id: garten_wind_gust
+    wind_direction:
+      name: "Wind Richtung"
+      id: garten_wind_dir
+    rain:
+      name: "Regen Total"
+      id: garten_rain
+    rssi:
+      name: "Bresser RSSI"
+      id: garten_rssi
+    battery_ok:
+      name: "Bresser Batterie OK"
+      id: garten_batt
+
+  # --- Komfort-Indizes (abgeleitet aus T/H/Wind, Formeln meteo-Standard) ---
+  - platform: template
+    name: "Garten Taupunkt"
+    id: garten_dewpoint
+    unit_of_measurement: "°C"
+    device_class: temperature
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: 30s
+    lambda: |-
+      float t = id(garten_temp).state;
+      float h = id(garten_hum).state;
+      if (isnan(t) || isnan(h) || h <= 0) return {};
+      float gamma = log(h/100.0f) + (17.62f * t) / (243.12f + t);
+      return 243.12f * gamma / (17.62f - gamma);
+
+  - platform: template
+    name: "Garten Windchill"
+    id: garten_windchill
+    unit_of_measurement: "°C"
+    device_class: temperature
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: 30s
+    lambda: |-
+      float t = id(garten_temp).state;
+      float w_ms = id(garten_wind_avg).state;
+      if (isnan(t) || isnan(w_ms)) return {};
+      float w_kmh = w_ms * 3.6f;
+      // NWS-Formel: nur gültig für T<=10°C und Wind>4.8 km/h
+      if (t > 10.0f || w_kmh < 4.8f) return t;
+      return 13.12f + 0.6215f * t - 11.37f * powf(w_kmh, 0.16f)
+           + 0.3965f * t * powf(w_kmh, 0.16f);
+
+  - platform: template
+    name: "Garten Hitzeindex"
+    id: garten_heatindex
+    unit_of_measurement: "°C"
+    device_class: temperature
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: 30s
+    lambda: |-
+      float t = id(garten_temp).state;
+      float h = id(garten_hum).state;
+      if (isnan(t) || isnan(h)) return {};
+      // Gültig für T>=27°C und H>40%; sonst Lufttemperatur zurück
+      if (t < 27.0f || h < 40.0f) return t;
+      float tf = t * 9.0f / 5.0f + 32.0f;
+      float hi = -42.379f + 2.04901523f * tf + 10.14333127f * h
+               - 0.22475541f * tf * h - 0.00683783f * tf * tf
+               - 0.05481717f * h * h + 0.00122874f * tf * tf * h
+               + 0.00085282f * tf * h * h - 0.00000199f * tf * tf * h * h;
+      return (hi - 32.0f) * 5.0f / 9.0f;
+
+  - platform: template
+    name: "Garten Humidex"
+    id: garten_humidex
+    unit_of_measurement: "°C"
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: 30s
+    lambda: |-
+      float t = id(garten_temp).state;
+      float h = id(garten_hum).state;
+      if (isnan(t) || isnan(h) || h <= 0) return {};
+      float gamma = log(h/100.0f) + (17.62f * t) / (243.12f + t);
+      float tdp = 243.12f * gamma / (17.62f - gamma);
+      float e = 6.112f * expf(17.62f * tdp / (243.12f + tdp));
+      return t + 0.5555f * (e - 10.0f);
+
+  - platform: template
+    name: "Garten Gefühlt"
+    id: garten_feels_like
+    unit_of_measurement: "°C"
+    device_class: temperature
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: 30s
+    lambda: |-
+      float t = id(garten_temp).state;
+      float h = id(garten_hum).state;
+      float w_ms = id(garten_wind_avg).state;
+      if (isnan(t) || isnan(h) || isnan(w_ms)) return {};
+      float w_kmh = w_ms * 3.6f;
+      if (t <= 10.0f && w_kmh >= 4.8f) {
+        return 13.12f + 0.6215f * t - 11.37f * powf(w_kmh, 0.16f)
+             + 0.3965f * t * powf(w_kmh, 0.16f);
+      }
+      if (t >= 27.0f && h >= 40.0f) {
+        float tf = t * 9.0f / 5.0f + 32.0f;
+        float hi = -42.379f + 2.04901523f * tf + 10.14333127f * h
+                 - 0.22475541f * tf * h - 0.00683783f * tf * tf
+                 - 0.05481717f * h * h + 0.00122874f * tf * tf * h
+                 + 0.00085282f * tf * h * h - 0.00000199f * tf * tf * h * h;
+        return (hi - 32.0f) * 5.0f / 9.0f;
+      }
+      return t;
+
+  - platform: template
+    name: "Wind Beaufort"
+    id: wind_bft
+    unit_of_measurement: "Bft"
+    state_class: measurement
+    accuracy_decimals: 0
+    update_interval: 30s
+    lambda: |-
+      float ms = id(garten_wind_avg).state;
+      if (isnan(ms)) return {};
+      if (ms < 0.3f) return 0;
+      if (ms < 1.6f) return 1;
+      if (ms < 3.4f) return 2;
+      if (ms < 5.5f) return 3;
+      if (ms < 8.0f) return 4;
+      if (ms < 10.8f) return 5;
+      if (ms < 13.9f) return 6;
+      if (ms < 17.2f) return 7;
+      if (ms < 20.8f) return 8;
+      if (ms < 24.5f) return 9;
+      if (ms < 28.5f) return 10;
+      if (ms < 32.7f) return 11;
+      return 12;
+
+  # --- Rainfall-Fenster (1h / 24h / heute / gestern) ---
+  - platform: template
+    name: "Regen 1h"
+    id: rain_1h
+    unit_of_measurement: "mm"
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: 60s
+    lambda: |-
+      float current = id(garten_rain).state;
+      float ref = id(rain_1h_ago);
+      if (isnan(current) || ref <= 0) return 0.0f;
+      float d = current - ref;
+      return (d < 0.0f) ? 0.0f : d;
+
+  - platform: template
+    name: "Regen 24h"
+    id: rain_24h
+    unit_of_measurement: "mm"
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: 60s
+    lambda: |-
+      float current = id(garten_rain).state;
+      float ref = id(rain_24h_ago);
+      if (isnan(current) || ref <= 0) return 0.0f;
+      float d = current - ref;
+      return (d < 0.0f) ? 0.0f : d;
+
+  - platform: template
+    name: "Regen heute"
+    id: rain_today
+    unit_of_measurement: "mm"
+    state_class: total_increasing
+    accuracy_decimals: 1
+    update_interval: 60s
+    lambda: |-
+      float current = id(garten_rain).state;
+      float ref = id(rain_at_midnight);
+      if (isnan(current) || ref <= 0) return 0.0f;
+      float d = current - ref;
+      return (d < 0.0f) ? 0.0f : d;
+
+  - platform: template
+    name: "Regen gestern"
+    id: rain_yesterday_sensor
+    unit_of_measurement: "mm"
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: 60s
+    lambda: |-
+      return id(rain_yesterday);
+
+text_sensor:
+  - platform: template
+    name: "Wind Richtung Text"
+    id: garten_wind_dir_text
+    update_interval: 30s
+    lambda: |-
+      float deg = id(garten_wind_dir).state;
+      if (isnan(deg)) return std::string("");
+      static const char* dirs[] = {
+        "N","NNO","NO","ONO","O","OSO","SO","SSO",
+        "S","SSW","SW","WSW","W","WNW","NW","NNW"
+      };
+      int idx = ((int)((deg + 11.25f) / 22.5f)) % 16;
+      if (idx < 0) idx += 16;
+      return std::string(dirs[idx]);
+
+globals:
+  - id: rain_at_midnight
+    type: float
+    restore_value: yes
+    initial_value: '-1.0'
+  - id: rain_1h_ago
+    type: float
+    restore_value: yes
+    initial_value: '-1.0'
+  - id: rain_24h_ago
+    type: float
+    restore_value: yes
+    initial_value: '-1.0'
+  - id: rain_yesterday
+    type: float
+    restore_value: yes
+    initial_value: '0.0'
+
+time:
+  - platform: sntp
+    id: ntp_time
+    timezone: Europe/Berlin
+    on_time:
+      - hours: 0
+        minutes: 0
+        seconds: 0
+        then:
+          - lambda: |-
+              float current = id(garten_rain).state;
+              if (!isnan(current)) {
+                if (id(rain_at_midnight) > 0) {
+                  id(rain_yesterday) = current - id(rain_at_midnight);
+                  if (id(rain_yesterday) < 0) id(rain_yesterday) = 0;
+                }
+                id(rain_at_midnight) = current;
+              }
+
+interval:
+  - interval: 1h
+    then:
+      - lambda: |-
+          float current = id(garten_rain).state;
+          if (!isnan(current)) id(rain_1h_ago) = current;
+  - interval: 24h
+    then:
+      - lambda: |-
+          float current = id(garten_rain).state;
+          if (!isnan(current)) id(rain_24h_ago) = current;
+  - interval: 60s
+    startup_delay: 30s
+    then:
+      - lambda: |-
+          // Beim ersten Lauf nach Boot die Referenzen seeden, falls noch ungesetzt.
+          float current = id(garten_rain).state;
+          if (isnan(current)) return;
+          if (id(rain_at_midnight) < 0) id(rain_at_midnight) = current;
+          if (id(rain_1h_ago) < 0) id(rain_1h_ago) = current;
+          if (id(rain_24h_ago) < 0) id(rain_24h_ago) = current;

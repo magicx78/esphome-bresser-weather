@@ -1,0 +1,79 @@
+# Minimal example for esphome-bresser-weather.
+# Receives Bresser 868 MHz weather sensors over a SX1276 (RFM95W) radio
+# on a LilyGO TTGO LoRa32 T3 v1.6.1 and publishes them via the ESPHome
+# API (Home Assistant native integration).
+#
+# Before flashing:
+#   1. cp secrets.example.yaml secrets.yaml  → fill in your credentials.
+#   2. Verify board variant: T3 v1.6.1 uses SX1276 @ 868 MHz. T3 v1.6.1
+#      with SX1278 is 433 MHz and CANNOT receive Bresser sensors.
+#   3. First flash with the sensor: block empty → watch the log for
+#      `RX id=0x...` lines → add the discovered IDs (see docs/finding-sensor-ids.md).
+
+esphome:
+  name: bresser-weather
+  friendly_name: Bresser Weather
+
+esp32:
+  board: esp32dev
+  framework:
+    type: arduino
+
+logger:
+  level: DEBUG
+
+api:
+  encryption:
+    key: !secret api_encryption_key
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+external_components:
+  - source: github://magicx78/esphome-bresser-weather
+    components: [bresser_weather]
+  # Local development:
+  # - source: components
+  #   components: [bresser_weather]
+
+# Pin assignment for LilyGO T3 v1.6.1. See docs/pinout-t3-v1.6.1.md for the
+# full pinout including OLED and battery ADC.
+bresser_weather:
+  id: bresser_hub
+  sck_pin: 5
+  miso_pin: 19
+  mosi_pin: 27
+  cs_pin: 18
+  rst_pin: 23
+  dio0_pin: 26
+  dio1_pin: 33
+  decoders: [5in1, 6in1, 7in1]
+  max_sensors: 4
+
+# Add one entry per physical Bresser sensor in range. On first flash leave
+# this list empty and read the log for `RX id=0x...` lines, then come back
+# and add the IDs you care about.
+sensor:
+  - platform: bresser_weather
+    sensor_id: 0x12345678
+    temperature:
+      name: "Garten Temperatur"
+    humidity:
+      name: "Garten Feuchte"
+    wind_speed:
+      name: "Wind Mittel"
+    wind_gust:
+      name: "Wind Böe"
+    wind_direction:
+      name: "Wind Richtung"
+    rain:
+      name: "Regen Total"
+    rssi:
+      name: "Bresser RSSI"
+    battery_ok:
+      name: "Bresser Batterie OK"

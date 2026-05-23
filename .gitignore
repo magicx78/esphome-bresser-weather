@@ -1,0 +1,12 @@
+.esphome/
+.pio/
+__pycache__/
+*.pyc
+secrets.yaml
+*.log
+build/
+.vscode/
+
+# Local workspace artifacts (test configs that reference secrets)
+_test.yaml
+_*.yaml

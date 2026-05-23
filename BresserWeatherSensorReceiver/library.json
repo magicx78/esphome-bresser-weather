@@ -1,0 +1,35 @@
+{
+  "name": "BresserWeatherSensorReceiver",
+  "version": "0.41.0-esphome.1",
+  "description": "Bresser 868/433/915 MHz weather sensor receiver. Vendored fork of matthias-bs/BresserWeatherSensorReceiver v0.41.0 with WeatherSensorCfg.h shimmed for ESPHome (board macros stripped; pin/option values injected as build flags by the bresser_weather component).",
+  "keywords": "esp32, bresser, 868mhz, weather, lora, sx1276, sx1262, cc1101, radiolib",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/magicx78/esphome-bresser-weather.git"
+  },
+  "authors": [
+    {
+      "name": "Matthias Prinke",
+      "url": "https://github.com/matthias-bs",
+      "maintainer": false
+    },
+    {
+      "name": "magicx78",
+      "url": "https://github.com/magicx78",
+      "maintainer": true
+    }
+  ],
+  "license": "BSD-2-Clause",
+  "frameworks": "arduino",
+  "platforms": ["espressif32", "espressif8266"],
+  "dependencies": [
+    {"name": "RadioLib", "version": "7.6.0"},
+    {"name": "bblanchon/ArduinoJson", "version": "^7.2.0"},
+    {"name": "Preferences"},
+    {"name": "SPI"}
+  ],
+  "build": {
+    "srcDir": "src",
+    "includeDir": "src"
+  }
+}
