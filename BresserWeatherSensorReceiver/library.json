@@ -24,9 +24,7 @@
   "platforms": ["espressif32", "espressif8266"],
   "dependencies": [
     {"name": "RadioLib", "version": "7.6.0"},
-    {"name": "bblanchon/ArduinoJson", "version": "^7.2.0"},
-    {"name": "Preferences"},
-    {"name": "SPI"}
+    {"name": "bblanchon/ArduinoJson", "version": "^7.2.0"}
   ],
   "build": {
     "srcDir": "src",

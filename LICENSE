@@ -1,7 +1,11 @@
 BSD 2-Clause License
 
 Copyright (c) 2026, magicx78
-Copyright (c) 2022, Matthias Prinke (vendored BresserWeatherSensorReceiver)
+
+Applies to the ESPHome component glue at `components/bresser_weather/`,
+the example/reference YAMLs, and the documentation. The vendored library
+at `BresserWeatherSensorReceiver/` is MIT-licensed by Matthias Prinke —
+see `BresserWeatherSensorReceiver/LICENSE` for those terms.
 
 Redistribution and use in source and binary forms, with or without
 modification, are permitted provided that the following conditions are met:

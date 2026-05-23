@@ -86,14 +86,29 @@ display:
     update_interval: 2s
     lambda: |-
       it.printf(0, 0, id(font_md), "Garten");
-      it.printf(0, 16, id(font_sm), "T:%.1f°C H:%.0f%%",
-                id(garten_temp).state, id(garten_hum).state);
-      it.printf(0, 28, id(font_sm), "Wind: %.1f m/s %.0f°",
-                id(garten_wind_avg).state, id(garten_wind_dir).state);
-      it.printf(0, 40, id(font_sm), "Regen: %.1f mm",
-                id(garten_rain).state);
-      it.printf(0, 52, id(font_sm), "RSSI:%.0fdBm Batt:%.0f",
-                id(garten_rssi).state, id(garten_batt).state);
+      if (isnan(id(garten_temp).state) || isnan(id(garten_hum).state)) {
+        it.printf(0, 16, id(font_sm), "T:-- H:--");
+      } else {
+        it.printf(0, 16, id(font_sm), "T:%.1f°C H:%.0f%%",
+                  id(garten_temp).state, id(garten_hum).state);
+      }
+      if (isnan(id(garten_wind_avg).state) || isnan(id(garten_wind_dir).state)) {
+        it.printf(0, 28, id(font_sm), "Wind: --");
+      } else {
+        it.printf(0, 28, id(font_sm), "Wind: %.1f m/s %.0f°",
+                  id(garten_wind_avg).state, id(garten_wind_dir).state);
+      }
+      if (isnan(id(garten_rain).state)) {
+        it.printf(0, 40, id(font_sm), "Regen: --");
+      } else {
+        it.printf(0, 40, id(font_sm), "Regen: %.1f mm", id(garten_rain).state);
+      }
+      if (isnan(id(garten_rssi).state) || isnan(id(garten_batt).state)) {
+        it.printf(0, 52, id(font_sm), "RSSI: --");
+      } else {
+        it.printf(0, 52, id(font_sm), "RSSI:%.0fdBm Batt:%.0f",
+                  id(garten_rssi).state, id(garten_batt).state);
+      }
 
 sensor:
   - platform: bresser_weather
@@ -257,7 +272,7 @@ sensor:
     lambda: |-
       float current = id(garten_rain).state;
       float ref = id(rain_1h_ago);
-      if (isnan(current) || ref <= 0) return 0.0f;
+      if (isnan(current) || ref < 0) return 0.0f;
       float d = current - ref;
       return (d < 0.0f) ? 0.0f : d;
 
@@ -271,7 +286,7 @@ sensor:
     lambda: |-
       float current = id(garten_rain).state;
       float ref = id(rain_24h_ago);
-      if (isnan(current) || ref <= 0) return 0.0f;
+      if (isnan(current) || ref < 0) return 0.0f;
       float d = current - ref;
       return (d < 0.0f) ? 0.0f : d;
 
@@ -285,7 +300,7 @@ sensor:
     lambda: |-
       float current = id(garten_rain).state;
       float ref = id(rain_at_midnight);
-      if (isnan(current) || ref <= 0) return 0.0f;
+      if (isnan(current) || ref < 0) return 0.0f;
       float d = current - ref;
       return (d < 0.0f) ? 0.0f : d;
 

@@ -46,7 +46,11 @@ void BresserWeatherHub::process_decoded_() {
     ESP_LOGD(TAG, "RX id=0x%08X type=%u chan=%u dec=%u rssi=%.1f batt_ok=%d",
              s.sensor_id, s.s_type, s.chan, s.decoder, s.rssi, s.battery_ok);
 
-    if (s.s_type == SENSOR_TYPE_WEATHER0 || s.s_type == SENSOR_TYPE_WEATHER1) {
+    // Weather-station family: WEATHER0/1 (5-in-1, older 6-in-1), WEATHER3
+    // (3-in-1 Pro, newer 5-in-1 firmware), WEATHER8 (8-in-1). All fill the
+    // shared w.* fields (temp/humidity/wind/rain/uv/light).
+    if (s.s_type == SENSOR_TYPE_WEATHER0 || s.s_type == SENSOR_TYPE_WEATHER1 ||
+        s.s_type == SENSOR_TYPE_WEATHER3 || s.s_type == SENSOR_TYPE_WEATHER8) {
       if (s.w.temp_ok) {
         ESP_LOGD(TAG, "  temp=%.1f°C", s.w.temp_c);
         this->publish_sensor_(s.sensor_id, FIELD_TEMPERATURE, s.w.temp_c);

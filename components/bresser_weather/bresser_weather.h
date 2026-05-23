@@ -11,7 +11,6 @@
 
 #include <WeatherSensor.h>
 
-#include <map>
 #include <vector>
 
 namespace esphome {

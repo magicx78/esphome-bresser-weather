@@ -97,8 +97,8 @@ async def to_code(config):
     # mirror the deps here. library.json keeps them documented for humans.
     cg.add_library("RadioLib", "7.6.0")
     cg.add_library("bblanchon/ArduinoJson", "7.2.0")
-    cg.add_library("Preferences", None)
-    cg.add_library("SPI", None)
+    # Preferences and SPI are bundled with the arduino-esp32 framework
+    # (no separate PIO lib_deps entry needed).
 
     # chain+ makes PIO also scan project-level lib_deps when resolving
     # transitive includes from our local lib's .cpp files. Without this,

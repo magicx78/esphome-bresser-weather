@@ -167,5 +167,6 @@ dependencies' include paths into our local library's compilation.
 
 ## License
 
-BSD-2-Clause — see [LICENSE](LICENSE). Vendored sources retain their
-original BSD-2-Clause copyright by Matthias Prinke.
+- ESPHome component glue, example YAMLs, docs: BSD-2-Clause — see [LICENSE](LICENSE).
+- Vendored library at [`BresserWeatherSensorReceiver/`](BresserWeatherSensorReceiver):
+  MIT, by Matthias Prinke — see [`BresserWeatherSensorReceiver/LICENSE`](BresserWeatherSensorReceiver/LICENSE).
