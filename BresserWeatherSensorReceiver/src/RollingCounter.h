@@ -46,6 +46,7 @@
 
 #if defined(ESP32) || defined(ESP8266)
 #include <sys/time.h>
+#include <time.h> // [ESPHome fork] struct tm; not included by <sys/time.h> in ESP-IDF 6 (picolibc)
 #else
 #include <time.h>
 #include <stdint.h>

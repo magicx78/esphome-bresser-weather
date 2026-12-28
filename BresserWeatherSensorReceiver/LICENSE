@@ -24,9 +24,16 @@ SOFTWARE.
 ---
 
 This is a vendored fork of:
-  matthias-bs/BresserWeatherSensorReceiver v0.41.0
+  matthias-bs/BresserWeatherSensorReceiver v0.44.1
   https://github.com/matthias-bs/BresserWeatherSensorReceiver
 
 Modifications by magicx78:
 - WeatherSensorCfg.h replaced with an ESPHome shim that strips Arduino
   board-detection logic and consumes pin/option values from -D build flags.
+- WeatherSensor.{h,cpp}: SX1276 RSSI is sampled while a frame is on air
+  instead of after it; receivedFlag is no longer static.
+- WeatherSensorDecoders.cpp: 6-in-1 battery flag is only taken from
+  temperature messages; soil probe values are decoded and no longer overwritten
+  by status flags.
+- RollingCounter.h: added missing <time.h>.
+All changes are marked with "[ESPHome fork]" in the sources.

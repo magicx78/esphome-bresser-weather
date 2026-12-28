@@ -15,8 +15,8 @@
 //   BRESSER_LIGHTNING, BRESSER_LEAKAGE              -> deferred, default off
 //   MAX_SENSORS_DEFAULT   -> default 8
 //
-// Upstream reference: BresserWeatherSensorReceiver v0.41.0
-//   https://github.com/matthias-bs/BresserWeatherSensorReceiver/blob/v0.41.0/src/WeatherSensorCfg.h
+// Upstream reference: BresserWeatherSensorReceiver v0.44.1
+//   https://github.com/matthias-bs/BresserWeatherSensorReceiver/blob/v0.44.1/src/WeatherSensorCfg.h
 
 #if !defined(WEATHER_SENSOR_CFG_H)
 #define WEATHER_SENSOR_CFG_H
@@ -51,8 +51,8 @@
 #endif
 
 // Persist rain/lightning counters across reboots via NVS Preferences.
-// Off by default — ESPHome typically runs continuously and frequent NVS writes
-// from a radio ISR path are undesirable. Enable explicitly if you need it.
+// Set by __init__.py, because RainGauge.h/Lightning.h do not compile without them.
+// The component does not use these classes, so nothing is written to NVS.
 // #define RAINGAUGE_USE_PREFS
 // #define LIGHTNING_USE_PREFS
 

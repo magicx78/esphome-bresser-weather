@@ -16,7 +16,7 @@ esphome:
 
 esp32:
   board: esp32dev
-  toolchain: platformio
+  toolchain: esp-idf
   framework:
     type: arduino
 
@@ -78,3 +78,9 @@ sensor:
       name: "Bresser RSSI"
     battery_ok:
       name: "Bresser Batterie OK"
+
+binary_sensor:
+  - platform: bresser_weather
+    sensor_id: 0x12345678
+    battery_low:
+      name: "Bresser Batterie schwach"
