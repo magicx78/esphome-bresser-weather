@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  host-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: tests/run.sh
+
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        config: [example, reference]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install esphome
+      - name: Build with the component from this checkout
+        run: |
+          printf 'api_encryption_key: "%s"\nota_password: ci\nwifi_ssid: ci\nwifi_password: ci-password\nwifi_ap_password: ci-password\n' \
+            "$(openssl rand -base64 32)" > secrets.yaml
+          sed -i 's#source: github://magicx78/esphome-bresser-weather#source: components#' ${{ matrix.config }}.yaml
+          esphome compile ${{ matrix.config }}.yaml

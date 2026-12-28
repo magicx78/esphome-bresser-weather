@@ -490,10 +490,15 @@ DecodeStatus WeatherSensor::decodeBresser6In1Payload(const uint8_t *msg, uint8_t
     sensor[slot].chan = chan_tmp;
     sensor[slot].decoder = DECODER_6IN1;
     sensor[slot].startup = ((msg[6] & 0x8) == 0) ? true : false; // s.a. #1214
-    sensor[slot].battery_ok = (msg[13] >> 1) & 1;                // b[13] & 0x02 is battery_good, s.a. #1993
 
     // temperature, humidity(, uv) - shared with rain counter
-    temp_ok = humidity_ok = (flags == 0);
+    // [ESPHome fork] Soil probes have no rain counter; recorded messages (see above) carry flags == 2.
+    temp_ok = humidity_ok = (flags == 0) || (type_tmp == SENSOR_TYPE_SOIL);
+
+    // [ESPHome fork] In rain messages msg[13] holds two digits of the rain counter,
+    // so the battery flag is only valid in messages with temperature/humidity.
+    if (temp_ok)
+        sensor[slot].battery_ok = (msg[13] >> 1) & 1;            // b[13] & 0x02 is battery_good, s.a. #1993
     float temp = 0;
     if (temp_ok)
     {
@@ -581,11 +586,16 @@ DecodeStatus WeatherSensor::decodeBresser6In1Payload(const uint8_t *msg, uint8_t
     }
 
     // Update per-slot status flags
-    sensor[slot].w.temp_ok |= temp_ok;
-    sensor[slot].w.humidity_ok |= humidity_ok;
-    sensor[slot].w.uv_ok |= uv_ok;
-    sensor[slot].w.wind_ok |= wind_ok;
-    sensor[slot].w.rain_ok |= rain_ok;
+    // [ESPHome fork] Not for soil sensors: w and soil share a union, the flags would
+    // overwrite soil.temp_c / soil.moisture.
+    if (sensor[slot].s_type != SENSOR_TYPE_SOIL)
+    {
+        sensor[slot].w.temp_ok |= temp_ok;
+        sensor[slot].w.humidity_ok |= humidity_ok;
+        sensor[slot].w.uv_ok |= uv_ok;
+        sensor[slot].w.wind_ok |= wind_ok;
+        sensor[slot].w.rain_ok |= rain_ok;
+    }
     log_d("Flags: Temp=%d  Hum=%d  Wind=%d  Rain=%d  UV=%d", temp_ok, humidity_ok, wind_ok, rain_ok, uv_ok);
 
     sensor[slot].valid = true;
@@ -1057,8 +1067,9 @@ DecodeStatus WeatherSensor::decodeBresserLeakagePayload(const uint8_t *msg, uint
 
     log_d("ID: 0x%08X  CH: %d  TYPE: %d  batt_ok: %d  startup: %d, alarm: %d no_alarm: %d",
           (unsigned int)id_tmp, chan_tmp, type_tmp, sensor[slot].battery_ok, sensor[slot].startup ? 1 : 0, alarm ? 1 : 0, no_alarm ? 1 : 0);
-
+#if CORE_DEBUG_LEVEL >= ARDUHAL_LOG_LEVEL_DEBUG
     const int i = slot;
+#endif
     log_d("sensor[%d]: v=%d id=0x%08X t=%d c=%d", i, sensor[i].valid, (unsigned int)sensor[i].sensor_id, sensor[i].s_type, sensor[i].complete);
 
     return DECODE_OK;

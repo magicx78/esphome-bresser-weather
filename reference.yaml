@@ -1,4 +1,4 @@
-# Full 19-entity reference configuration for esphome-bresser-weather.
+# Full 20-entity reference configuration for esphome-bresser-weather.
 #
 # Includes:
 #   - 8 raw fields from the Bresser frame (T, H, wind avg/gust/dir, rain
@@ -6,8 +6,9 @@
 #   - 5 comfort indices computed inline (dewpoint, windchill, heat index,
 #     humidex, perceived/feels-like) using meteo-standard formulas
 #   - 2 wind helpers (Beaufort scale, compass-text direction)
-#   - 4 rainfall windows (1h / 24h / today / yesterday) backed by SNTP
+#   - 4 rainfall windows (sliding 1h / 24h, today, yesterday) backed by SNTP
 #     time + persistent globals (survives reboots via NVS)
+#   - 1 battery warning (binary sensor)
 #   - SSD1306 OLED display layout for the on-board 0.96" panel
 #
 # Before flashing:
@@ -22,7 +23,7 @@ esphome:
 
 esp32:
   board: esp32dev
-  toolchain: platformio
+  toolchain: esp-idf
   framework:
     type: arduino
 
@@ -63,6 +64,7 @@ bresser_weather:
   dio0_pin: 26
   dio1_pin: 33
   decoders: [5in1, 6in1, 7in1]
+  timeout: 30min  # ohne Empfang werden die Messwerte danach "unbekannt"
 
 i2c:
   sda: GPIO21
@@ -107,8 +109,8 @@ display:
       if (isnan(id(garten_rssi).state) || isnan(id(garten_batt).state)) {
         it.printf(0, 52, id(font_sm), "RSSI: --");
       } else {
-        it.printf(0, 52, id(font_sm), "RSSI:%.0fdBm Batt:%.0f",
-                  id(garten_rssi).state, id(garten_batt).state);
+        it.printf(0, 52, id(font_sm), "RSSI:%.0fdBm Batt:%s",
+                  id(garten_rssi).state, id(garten_batt).state > 0 ? "OK" : "LEER");
       }
 
 sensor:
@@ -151,7 +153,7 @@ sensor:
     lambda: |-
       float t = id(garten_temp).state;
       float h = id(garten_hum).state;
-      if (isnan(t) || isnan(h) || h <= 0) return {};
+      if (isnan(t) || isnan(h) || h <= 0) return NAN;
       float gamma = log(h/100.0f) + (17.62f * t) / (243.12f + t);
       return 243.12f * gamma / (17.62f - gamma);
 
@@ -166,7 +168,7 @@ sensor:
     lambda: |-
       float t = id(garten_temp).state;
       float w_ms = id(garten_wind_avg).state;
-      if (isnan(t) || isnan(w_ms)) return {};
+      if (isnan(t) || isnan(w_ms)) return NAN;
       float w_kmh = w_ms * 3.6f;
       // NWS-Formel: nur gültig für T<=10°C und Wind>4.8 km/h
       if (t > 10.0f || w_kmh < 4.8f) return t;
@@ -184,7 +186,7 @@ sensor:
     lambda: |-
       float t = id(garten_temp).state;
       float h = id(garten_hum).state;
-      if (isnan(t) || isnan(h)) return {};
+      if (isnan(t) || isnan(h)) return NAN;
       // Gültig für T>=27°C und H>40%; sonst Lufttemperatur zurück
       if (t < 27.0f || h < 40.0f) return t;
       float tf = t * 9.0f / 5.0f + 32.0f;
@@ -204,7 +206,7 @@ sensor:
     lambda: |-
       float t = id(garten_temp).state;
       float h = id(garten_hum).state;
-      if (isnan(t) || isnan(h) || h <= 0) return {};
+      if (isnan(t) || isnan(h) || h <= 0) return NAN;
       float gamma = log(h/100.0f) + (17.62f * t) / (243.12f + t);
       float tdp = 243.12f * gamma / (17.62f - gamma);
       float e = 6.112f * expf(17.62f * tdp / (243.12f + tdp));
@@ -222,7 +224,7 @@ sensor:
       float t = id(garten_temp).state;
       float h = id(garten_hum).state;
       float w_ms = id(garten_wind_avg).state;
-      if (isnan(t) || isnan(h) || isnan(w_ms)) return {};
+      if (isnan(t) || isnan(h) || isnan(w_ms)) return NAN;
       float w_kmh = w_ms * 3.6f;
       if (t <= 10.0f && w_kmh >= 4.8f) {
         return 13.12f + 0.6215f * t - 11.37f * powf(w_kmh, 0.16f)
@@ -247,7 +249,7 @@ sensor:
     update_interval: 30s
     lambda: |-
       float ms = id(garten_wind_avg).state;
-      if (isnan(ms)) return {};
+      if (isnan(ms)) return NAN;
       if (ms < 0.3f) return 0;
       if (ms < 1.6f) return 1;
       if (ms < 3.4f) return 2;
@@ -262,58 +264,69 @@ sensor:
       if (ms < 32.7f) return 11;
       return 12;
 
-  # --- Rainfall-Fenster (1h / 24h / heute / gestern) ---
+  # --- Rainfall-Fenster (1h / 24h gleitend, heute, gestern) ---
+  # Solange noch kein Wert bekannt ist, wird nichts gemeldet. Eine 0 würde
+  # "Regen heute" in der HA-Statistik nach jedem Neustart doppelt zählen.
   - platform: template
     name: "Regen 1h"
     id: rain_1h
     unit_of_measurement: "mm"
+    device_class: precipitation
     state_class: measurement
     accuracy_decimals: 1
     update_interval: 60s
     lambda: |-
+      // rain_history hält den Zählerstand alle 10 min, Slot = Unixzeit / 600
       float current = id(garten_rain).state;
-      float ref = id(rain_1h_ago);
-      if (isnan(current) || ref < 0) return 0.0f;
-      float d = current - ref;
-      return (d < 0.0f) ? 0.0f : d;
+      if (isnan(current) || id(rain_slot) == 0) return {};
+      return std::max(0.0f, current - id(rain_history)[(id(rain_slot) + 145 - 6) % 145]);
+
 
   - platform: template
     name: "Regen 24h"
     id: rain_24h
     unit_of_measurement: "mm"
+    device_class: precipitation
     state_class: measurement
     accuracy_decimals: 1
     update_interval: 60s
     lambda: |-
+      // rain_history hält den Zählerstand alle 10 min, Slot = Unixzeit / 600
       float current = id(garten_rain).state;
-      float ref = id(rain_24h_ago);
-      if (isnan(current) || ref < 0) return 0.0f;
-      float d = current - ref;
-      return (d < 0.0f) ? 0.0f : d;
+      if (isnan(current) || id(rain_slot) == 0) return {};
+      return std::max(0.0f, current - id(rain_history)[(id(rain_slot) + 145 - 144) % 145]);
+
 
   - platform: template
     name: "Regen heute"
     id: rain_today
     unit_of_measurement: "mm"
+    device_class: precipitation
     state_class: total_increasing
     accuracy_decimals: 1
     update_interval: 60s
     lambda: |-
       float current = id(garten_rain).state;
-      float ref = id(rain_at_midnight);
-      if (isnan(current) || ref < 0) return 0.0f;
-      float d = current - ref;
-      return (d < 0.0f) ? 0.0f : d;
+      if (isnan(current) || id(rain_day) == 0) return {};
+      return std::max(0.0f, current - id(rain_at_midnight));
+
 
   - platform: template
     name: "Regen gestern"
     id: rain_yesterday_sensor
     unit_of_measurement: "mm"
+    device_class: precipitation
     state_class: measurement
     accuracy_decimals: 1
     update_interval: 60s
     lambda: |-
       return id(rain_yesterday);
+
+binary_sensor:
+  - platform: bresser_weather
+    sensor_id: 0x23921321
+    battery_low:
+      name: "Bresser Batterie schwach"
 
 text_sensor:
   - platform: template
@@ -332,15 +345,8 @@ text_sensor:
       return std::string(dirs[idx]);
 
 globals:
+  # Zählerstand um Mitternacht
   - id: rain_at_midnight
-    type: float
-    restore_value: yes
-    initial_value: '-1.0'
-  - id: rain_1h_ago
-    type: float
-    restore_value: yes
-    initial_value: '-1.0'
-  - id: rain_24h_ago
     type: float
     restore_value: yes
     initial_value: '-1.0'
@@ -348,44 +354,79 @@ globals:
     type: float
     restore_value: yes
     initial_value: '0.0'
+  # Tag, zu dem rain_at_midnight gehört (Jahr * 1000 + Tag im Jahr), 0 = unbekannt
+  - id: rain_day
+    type: int
+    restore_value: yes
+    initial_value: '0'
+  # Ringpuffer: Zählerstand alle 10 min, 24 h + 1 Wert
+  - id: rain_history
+    type: float[145]
+    restore_value: yes
+  # Zuletzt geschriebener Slot (Unixzeit / 600), 0 = Puffer leer
+  - id: rain_slot
+    type: int
+    restore_value: yes
+    initial_value: '0'
+  # Letzter Zählerstand, um einen Zähler-Reset (Batteriewechsel) zu erkennen
+  - id: rain_last
+    type: float
+    restore_value: yes
+    initial_value: '-1.0'
 
 time:
   - platform: sntp
     id: ntp_time
     timezone: Europe/Berlin
-    on_time:
-      - hours: 0
-        minutes: 0
-        seconds: 0
-        then:
-          - lambda: |-
-              float current = id(garten_rain).state;
-              if (!isnan(current)) {
-                if (id(rain_at_midnight) > 0) {
-                  id(rain_yesterday) = current - id(rain_at_midnight);
-                  if (id(rain_yesterday) < 0) id(rain_yesterday) = 0;
-                }
-                id(rain_at_midnight) = current;
-              }
 
 interval:
-  - interval: 1h
-    then:
-      - lambda: |-
-          float current = id(garten_rain).state;
-          if (!isnan(current)) id(rain_1h_ago) = current;
-  - interval: 24h
-    then:
-      - lambda: |-
-          float current = id(garten_rain).state;
-          if (!isnan(current)) id(rain_24h_ago) = current;
   - interval: 60s
     startup_delay: 30s
     then:
       - lambda: |-
-          // Beim ersten Lauf nach Boot die Referenzen seeden, falls noch ungesetzt.
+          auto now = id(ntp_time).now();
           float current = id(garten_rain).state;
-          if (isnan(current)) return;
-          if (id(rain_at_midnight) < 0) id(rain_at_midnight) = current;
-          if (id(rain_1h_ago) < 0) id(rain_1h_ago) = current;
-          if (id(rain_24h_ago) < 0) id(rain_24h_ago) = current;
+          // Ohne Uhrzeit oder Empfang nichts tun, der nächste Lauf holt alles nach.
+          if (!now.is_valid() || isnan(current) || isnan(id(garten_temp).state)) return;
+
+          auto &history = id(rain_history);
+          const int slots = 145;
+          const int slot = now.timestamp / 600;
+
+          // Zähler kleiner als zuvor (Batteriewechsel): Bezugswerte mitverschieben,
+          // damit die bisherige Regenmenge erhalten bleibt.
+          if (id(rain_last) >= 0 && current < id(rain_last) - 0.05f) {
+            const float shift = current - id(rain_last);
+            for (int i = 0; i < slots; i++) history[i] += shift;
+            id(rain_at_midnight) += shift;
+          }
+          id(rain_last) = current;
+
+          // Seit dem letzten Lauf vergangene Slots füllen. Nach einer Empfangs-
+          // oder Stromlücke wird der Regen gleichmäßig auf die Lücke verteilt.
+          const int last = id(rain_slot);
+          const int gap = slot - last;
+          if (last == 0 || gap < 0 || gap >= slots) {
+            for (int i = 0; i < slots; i++) history[i] = current;
+          } else if (gap > 0) {
+            const float from = history[last % slots];
+            for (int i = 1; i <= gap; i++)
+              history[(last + i) % slots] = from + (current - from) * i / gap;
+          }
+          id(rain_slot) = slot;
+
+          // Tageswechsel. Läuft auch dann, wenn die Uhr um 00:00 nicht gestellt war.
+          const int day = now.year * 1000 + now.day_of_year;
+          if (day == id(rain_day)) return;
+          const time_t midnight = now.timestamp - now.hour * 3600 - now.minute * 60 - now.second;
+          const float at_midnight = history[(midnight / 600) % slots];
+          if (id(rain_day) == 0) {
+            // Erster Lauf (ggf. mit Mitternachtswert aus einer älteren Firmware)
+            if (id(rain_at_midnight) < 0) id(rain_at_midnight) = current;
+          } else {
+            auto yesterday = ESPTime::from_epoch_local(midnight - 43200);
+            const bool next_day = yesterday.year * 1000 + yesterday.day_of_year == id(rain_day);
+            id(rain_yesterday) = next_day ? std::max(0.0f, at_midnight - id(rain_at_midnight)) : 0.0f;
+            id(rain_at_midnight) = at_midnight;
+          }
+          id(rain_day) = day;

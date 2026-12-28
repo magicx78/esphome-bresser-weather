@@ -6,7 +6,7 @@ them via the ESPHome native API to Home Assistant.
 
 Built around a vendored, ESPHome-shimmed fork of
 [matthias-bs/BresserWeatherSensorReceiver](https://github.com/matthias-bs/BresserWeatherSensorReceiver)
-v0.41.0. Tested end-to-end on a LilyGO TTGO LoRa32 **T3 v1.6.1** (ESP32-PICO-D4
+v0.44.1. Target hardware: LilyGO TTGO LoRa32 **T3 v1.6.1** (ESP32-PICO-D4
 + SX1276 @ 868 MHz).
 
 ## Hardware
@@ -43,6 +43,12 @@ esphome run example.yaml --device /dev/ttyUSB0      # COM3 on Windows
 ## Using in your config
 
 ```yaml
+esp32:
+  board: esp32dev
+  toolchain: esp-idf      # "platformio" is deprecated, removed in ESPHome 2027.2.0
+  framework:
+    type: arduino         # required by this component
+
 external_components:
   - source: github://magicx78/esphome-bresser-weather
     components: [bresser_weather]
@@ -64,6 +70,11 @@ sensor:
     temperature: {name: "Garden Temperature"}
     humidity: {name: "Garden Humidity"}
     # ... see example.yaml for the full field list
+
+binary_sensor:
+  - platform: bresser_weather
+    sensor_id: 0x12345678
+    battery_low: {name: "Bresser Battery Low"}
 ```
 
 ## Available fields
@@ -75,16 +86,26 @@ your sensor doesn't transmit.
 |---|---|---|
 | `temperature` | °C | always present on weather sensors |
 | `humidity` | % | weather sensors |
-| `wind_speed` | m/s | 6-in-1 / 7-in-1 |
-| `wind_gust` | m/s | 6-in-1 / 7-in-1 |
-| `wind_direction` | ° | 6-in-1 / 7-in-1 |
+| `wind_speed` | m/s | average wind speed |
+| `wind_gust` | m/s | |
+| `wind_direction` | ° | |
 | `rain` | mm | accumulated total since sensor power-on |
 | `uv` | UV index | 7-in-1 with UV sensor |
 | `light` | lx | 7-in-1 with light sensor |
-| `rssi` | dBm | receive signal strength (diagnostic) |
-| `battery_ok` | 0/1 | battery health flag (alternates by sub-frame) |
+| `rssi` | dBm | signal strength while the message is on air (diagnostic) |
+| `battery_ok` | 0/1 | battery flag (diagnostic); prefer `battery_low` below |
 
-## Full 19-entity reference config
+As `binary_sensor:`
+
+| Field | Notes |
+|---|---|
+| `battery_low` | on = transmitter reports a weak battery |
+
+Values outside of the sensors' measuring range are ignored. After `timeout`
+without reception, all values except `rain`, `battery_ok` and `battery_low`
+become unknown.
+
+## Full 20-entity reference config
 
 [`reference.yaml`](reference.yaml) ships a complete setup that adds on top
 of the raw fields:
@@ -92,8 +113,8 @@ of the raw fields:
 - **5 comfort indices** (dewpoint, windchill, heat index, humidex, feels-like)
   computed inline with meteo-standard formulas
 - **2 wind helpers**: Beaufort scale, compass-text direction (N/NNO/NO/…)
-- **4 rainfall windows**: last 1 h, last 24 h, today (midnight rollover via
-  SNTP), yesterday — backed by persistent `globals:` so they survive reboots
+- **4 rainfall windows**: last 1 h and 24 h (sliding, 10 min resolution), today,
+  yesterday — backed by persistent `globals:` so they survive reboots
 - **SSD1306 OLED display** layout for the T3 v1.6.1's on-board 128×64 panel
 
 ## Configuration reference
@@ -111,7 +132,8 @@ of the raw fields:
 | `dio0_pin` | int | — | SX1276 DIO0 (RX-done IRQ) |
 | `dio1_pin` | int | — | SX1276 DIO1 (FIFO level, RadioLib needs it) |
 | `decoders` | list | `[5in1, 6in1, 7in1]` | which decoders to enable |
-| `max_sensors` | int | 8 | max distinct sensor IDs to track simultaneously |
+| `max_sensors` | int | 8 | size of the receive table |
+| `timeout` | time | `30min` | values become unknown after this time without reception, `never` disables it |
 
 ### `sensor:` (per physical sensor)
 
@@ -127,6 +149,9 @@ of the raw fields:
   [`docs/pinout-t3-v1.6.1.md`](docs/pinout-t3-v1.6.1.md).
 - **`Radio init OK` but no `RX id=` lines** — radio works, no sensor in
   range. Check sensor batteries, move sensor closer (<30 m), wait 5 min.
+- **Values are "unknown"** — nothing was received for `timeout`. Check the
+  batteries (`battery_low`) and the distance. If no valid frame arrives at all
+  for 10 minutes, the radio is re-initialized automatically.
 - **RSSI consistently below -110 dBm** — antenna is the limit; the T3
   v1.6.1 comes with a tiny rubber-duck. An external 868 MHz antenna or
   even a quarter-wave wire on the SMA connector typically gains 10-15 dB.
@@ -142,26 +167,42 @@ See also [`docs/finding-sensor-ids.md`](docs/finding-sensor-ids.md).
 ESPHome 2026.x
   └── components/bresser_weather/         ← ESPHome external component
       │   bresser_weather.{h,cpp}         ← glue around WeatherSensor
-      │   __init__.py, sensor.py          ← codegen, schema
+      │   __init__.py, sensor.py,
+      │   binary_sensor.py                ← codegen, schema
       │
-      └── (via lib_extra_dirs + lib_deps)
+      └── (local library)
           BresserWeatherSensorReceiver/   ← vendored PIO library
               library.json
               src/WeatherSensor.{h,cpp}   ← upstream demodulator + decoders
               src/WeatherSensorCfg.h      ← ESPHome shim: pins via -D flags
               src/RainGauge, Lightning, … ← upstream helpers
-              + dependencies: RadioLib 7.6.0, ArduinoJson 7.2.0,
+              + dependencies: RadioLib 8.0.0, ArduinoJson 7.4.3,
                 Preferences, SPI
 ```
 
-The component's `__init__.py` adds `lib_extra_dirs` pointing at the repo
-root so PIO discovers `BresserWeatherSensorReceiver/` as a real library,
-plus `lib_ldf_mode: chain+` so PIO propagates the registry-fetched
-dependencies' include paths into our local library's compilation.
+With `toolchain: esp-idf`, `__init__.py` registers the vendored library through
+a `file://` URL. With the deprecated `toolchain: platformio` it uses
+`lib_extra_dirs` and `lib_ldf_mode: chain+`; values you set yourself under
+`esphome: platformio_options:` are kept.
+
+## Tests
+
+`tests/run.sh` builds the real decoder and component code on a PC (only a C++
+compiler needed) and feeds recorded and generated frames through it.
+
+## Upgrading
+
+- Entity names and IDs stay the same. `wind_direction`, `rain`, `rssi` and
+  `battery_ok` got proper Home Assistant classes; Home Assistant may ask once to
+  adjust the statistics of the wind direction.
+- RSSI values will be noticeably higher than before: earlier versions measured
+  the noise after the message instead of the message itself.
+- If you copied `reference.yaml`, also take over the new rain and `interval:`
+  sections. The old "24h" and "1h" values were not sliding windows.
 
 ## Credits
 
-- Demodulation + decoders: [matthias-bs/BresserWeatherSensorReceiver](https://github.com/matthias-bs/BresserWeatherSensorReceiver) (BSD-2-Clause)
+- Demodulation + decoders: [matthias-bs/BresserWeatherSensorReceiver](https://github.com/matthias-bs/BresserWeatherSensorReceiver) (MIT)
 - Radio driver: [jgromes/RadioLib](https://github.com/jgromes/RadioLib)
 - Comfort-index formulas: NWS / NOAA standard
 
