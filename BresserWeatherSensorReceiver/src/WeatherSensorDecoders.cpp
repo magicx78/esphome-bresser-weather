@@ -573,19 +573,25 @@ DecodeStatus WeatherSensor::decodeBresser6In1Payload(const uint8_t *msg, uint8_t
         uv_ok = 0;
     }
 
-    if (sensor[slot].s_type == SENSOR_TYPE_SOIL && temp_ok && sensor[slot].w.humidity >= 1 && sensor[slot].w.humidity <= 16)
+    if (sensor[slot].s_type == SENSOR_TYPE_SOIL)
     {
-        humidity_ok = false;
+        if (!temp_ok || sensor[slot].w.humidity < 1 || sensor[slot].w.humidity > 16)
+            return DECODE_INVALID;
+
+        // ESPHome fork: soil and w share memory. The w status flags overlap
+        // soil.temp_c and must not be written afterwards.
         sensor[slot].soil.moisture = moisture_map[sensor[slot].w.humidity - 1];
         sensor[slot].soil.temp_c = temp;
     }
-
-    // Update per-slot status flags
-    sensor[slot].w.temp_ok |= temp_ok;
-    sensor[slot].w.humidity_ok |= humidity_ok;
-    sensor[slot].w.uv_ok |= uv_ok;
-    sensor[slot].w.wind_ok |= wind_ok;
-    sensor[slot].w.rain_ok |= rain_ok;
+    else
+    {
+        // Update per-slot status flags
+        sensor[slot].w.temp_ok |= temp_ok;
+        sensor[slot].w.humidity_ok |= humidity_ok;
+        sensor[slot].w.uv_ok |= uv_ok;
+        sensor[slot].w.wind_ok |= wind_ok;
+        sensor[slot].w.rain_ok |= rain_ok;
+    }
     log_d("Flags: Temp=%d  Hum=%d  Wind=%d  Rain=%d  UV=%d", temp_ok, humidity_ok, wind_ok, rain_ok, uv_ok);
 
     sensor[slot].valid = true;
