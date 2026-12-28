@@ -115,6 +115,10 @@
 // 20260310 Added support for selecting SPI bus on ESP32 boards
 // 20260611 Added pin definitions for Heltec Wireless Stick Lite V3 (SX1262)
 // 20260514 Added RF switch and TCXO configuration for Heltec WiFi LoRa 32(V4)
+// 20260619 Added returning state in begin() in case of initialization failure
+// 20260620 Fixed SPI pin reset by RadioLib for CC1101 with LORA_SPI_BUS
+//          Changed radio initialization to new ConfigFSK_t structure in RadioLib 7.7.x
+// 20261108 Updated to RadioLib 8.0.0
 //
 // ToDo:
 // -
@@ -140,7 +144,11 @@ namespace WeatherSensorReceiver
 
 #if defined(USE_CC1101)
 #pragma message("Using CC1101 radio module")
+  #if defined(LORA_SPI_BUS)
+    RADIO_CHIP radio = new Module(PIN_RECEIVER_CS, PIN_RECEIVER_IRQ, RADIOLIB_NC, PIN_RECEIVER_GPIO, spi);
+  #else
     RADIO_CHIP radio = new Module(PIN_RECEIVER_CS, PIN_RECEIVER_IRQ, RADIOLIB_NC, PIN_RECEIVER_GPIO);
+  #endif
 #elif defined(ARDUINO_LILYGO_T3S3_SX1262) || defined(ARDUINO_LILYGO_T3S3_SX1276) || defined(ARDUINO_LILYGO_T3S3_LR1121) || \
       defined(HELTEC_WIRELESS_STICK_LITE_V3) || defined(LORA_SPI_BUS)
     RADIO_CHIP radio = new Module(PIN_RECEIVER_CS, PIN_RECEIVER_IRQ, PIN_RECEIVER_RST, PIN_RECEIVER_GPIO, spi);
@@ -191,7 +199,7 @@ static void femDisable(void)
 #endif
 
 // Flag to indicate that a packet was received
-static volatile bool receivedFlag = false;
+volatile bool receivedFlag = false;
 
 // This function is called when a complete packet is received by the module
 // IMPORTANT: This function MUST be 'void' type and MUST NOT have any arguments!
@@ -204,7 +212,7 @@ void setFlag(void)
     receivedFlag = true;
 }
 
-int16_t WeatherSensor::begin(uint8_t max_sensors_default, bool init_filters, double frequency_offset)
+int16_t WeatherSensor::begin(uint8_t max_sensors_default, bool init_filters, int32_t frequency_offset)
 {
     uint8_t maxSensors = max_sensors_default;
     getSensorsCfg(maxSensors, rxFlags, enDecoders);
@@ -233,28 +241,37 @@ int16_t WeatherSensor::begin(uint8_t max_sensors_default, bool init_filters, dou
     femEnable();
 #endif
 
-    double frequency = 868.3 + frequency_offset;
-    log_d("Setting frequency to %f MHz", 868.3 + frequency_offset);
+    uint32_t frequency = 868300000 + frequency_offset;
+    log_d("Setting frequency to %f MHz", (868300000 + frequency_offset) / 1000000.0);
 
     // https://github.com/RFD-FHEM/RFFHEM/issues/607#issuecomment-830818445
     // Freq: 868.300 MHz, Bandwidth: 203 KHz, rAmpl: 33 dB, sens: 8 dB, DataRate: 8207.32 Baud
     log_d("%s Initializing ... ", RECEIVER_CHIP);
 
-    // carrier frequency:                   868.3 MHz
-    // bit rate:                            8.22 kbps
-    // frequency deviation:                 57.136417 kHz
-    // Rx bandwidth:                        270.0 kHz (CC1101) / 250 kHz (SX1276) / 234.3 kHz (SX1262)
-    // output power:                        10 dBm
-    // preamble length:                     40 bits
+    ConfigFSK_t config;
+    config.frequency = frequency;                                   // Hz
+    config.bitRate = 8210;                                          // Baud
+    config.frequencyDeviation = RADIOLIB_UNIT_KILO_FLT(57.136417);  // kHz
+    config.power = 10;                                              // dBm
+    config.preambleLength = 32;                                     // bits
+
+    // RX bandwidth in Hz (double-side band), radio chip specific.
+    // Keep within 234300 to 270000 Hz across supported radio variants.
 #if defined(USE_CC1101)
-    int state = radio.begin(frequency, 8.21, 57.136417, 270, 10, 32);
+    config.receiverBandwidth = RADIOLIB_UNIT_KILO(270);
 #elif defined(USE_SX1276)
-    int state = radio.beginFSK(frequency, 8.21, 57.136417, 250, 10, 32);
-#elif defined(USE_SX1262)
-    int state = radio.beginFSK(frequency, 8.21, 57.136417, 234.3, 10, 32);
+    config.receiverBandwidth = RADIOLIB_UNIT_KILO(250);
 #else
-    // defined(USE_LR1121)
-    int state = radio.beginGFSK(frequency, 8.21, 57.136417, 234.3, 10, 32);
+    // USE_SX1262 / USE_LR1121
+    config.receiverBandwidth = 234300;
+#endif
+
+#if defined(USE_CC1101)
+    int state = radio.begin(config);
+#elif defined(USE_LR1121)
+    int state = radio.beginGFSK(config);
+#else
+    int state = radio.beginFSK(config);
 #endif
 
 #if defined(ARDUINO_LILYGO_T3S3_LR1121)
@@ -262,7 +279,7 @@ int16_t WeatherSensor::begin(uint8_t max_sensors_default, bool init_filters, dou
     radio.setRfSwitchTable(rfswitch_dio_pins, rfswitch_table);
 
     // LR1121 TCXO Voltage 2.85~3.15V
-    radio.setTCXO(3.0);
+    radio.setTCXO(RadioLibTCXOVoltage_t::Voltage3V0);
 #endif
 
 #if defined(ARDUINO_XIAO_ESP32S3)
@@ -274,7 +291,7 @@ int16_t WeatherSensor::begin(uint8_t max_sensors_default, bool init_filters, dou
     // 1.7~3.3V
     //
     // Set to 1.7V as recommended by Seeed Studio Support
-    radio.setTCXO(1.7);
+    radio.setTCXO(RadioLibTCXOVoltage_t::Voltage1V7);
 #endif
 
 #if defined(HELTEC_WIRELESS_STICK_LITE_V3) || defined(ARDUINO_HELTEC_WIFI_LORA_32_V4)
@@ -284,7 +301,7 @@ int16_t WeatherSensor::begin(uint8_t max_sensors_default, bool init_filters, dou
     
     // TCXO voltage according to
     // https://github.com/meshtastic/firmware/blob/master/variants/esp32s3/heltec_wsl_v3/variant.h
-    radio.setTCXO(1.8);
+    radio.setTCXO(RadioLibTCXOVoltage_t::Voltage1V8);
 #endif
 
     if (state == RADIOLIB_ERR_NONE)
@@ -294,19 +311,19 @@ int16_t WeatherSensor::begin(uint8_t max_sensors_default, bool init_filters, dou
         if (state != RADIOLIB_ERR_NONE)
         {
             log_e("%s Error setting fixed packet length: [%d]", RECEIVER_CHIP, state);
-            while (true)
-                delay(10);
+            return state;
         }
 #if defined(USE_SX1262) || defined(USE_LR1121)
         state = radio.setCRC(0);
+#elif defined(USE_SX1276)
+        state = radio.setCRC(false);
 #else
         state = radio.setCrcFiltering(false);
 #endif
         if (state != RADIOLIB_ERR_NONE)
         {
             log_e("%s Error disabling crc filtering: [%d]", RECEIVER_CHIP, state);
-            while (true)
-                delay(10);
+            return state;
         }
 
 // Preamble: AA AA AA AA AA
@@ -324,32 +341,58 @@ int16_t WeatherSensor::begin(uint8_t max_sensors_default, bool init_filters, dou
         if (state != RADIOLIB_ERR_NONE)
         {
             log_e("%s Error setting sync words: [%d]", RECEIVER_CHIP, state);
-            while (true)
-                delay(10);
+            return state;
         }
     }
     else
     {
         log_e("%s Error initialising: [%d]", RECEIVER_CHIP, state);
-        while (true)
-            delay(10);
+        return state;
     }
     log_d("%s Setup complete - awaiting incoming messages...", RECEIVER_CHIP);
+
+#if defined(USE_SX1276)
+    // [ESPHome fork] Raise DIO1 as soon as a few payload bytes are in the FIFO, i.e. while
+    // the transmitter is still on air. See trackRssi().
+    radio.setFifoThreshold(RSSI_FIFO_THRESHOLD);
+    radio.setDIOMapping(1, RADIOLIB_SX127X_DIO1_PACK_FIFO_LEVEL);
+#else
     rssi = radio.getRSSI();
+#endif
 
     // Set callback function
-    radio.setPacketReceivedAction(setFlag);
+    radio.setIrqAction(setFlag);
 
     state = radio.startReceive();
     if (state != RADIOLIB_ERR_NONE)
     {
         log_e("%s startReceive() failed, code %d", RECEIVER_CHIP, state);
-        while (true)
-            delay(10);
+        return state;
     }
-
+    
     return state;
 }
+
+#if defined(USE_SX1276)
+// [ESPHome fork] The SX127x has no packet RSSI register in FSK mode, only the instantaneous
+// level. Reading it after readData() (as upstream does) returns the noise floor, because the
+// transmission is over by then. Therefore sample it once per frame while DIO1 (FIFO level)
+// signals that a frame is being received.
+void WeatherSensor::trackRssi(void)
+{
+    if (rssi_sampled || receivedFlag || digitalRead(PIN_RECEIVER_GPIO) == LOW)
+        return;
+
+    const float level = radio.getRSSI(true, true);
+
+    // Discard the sample if the frame ended in the meantime
+    if (!receivedFlag)
+    {
+        rssi = level;
+        rssi_sampled = true;
+    }
+}
+#endif
 
 void WeatherSensor::radioReset(void)
 {
@@ -441,10 +484,47 @@ bool WeatherSensor::getData(uint32_t timeout, uint8_t flags, uint8_t type, void 
     return false;
 }
 
+#if defined(USE_SX1276)
+int16_t WeatherSensor::setRadioProfile(uint32_t bit_rate, const uint8_t (&sync_word)[2], uint8_t length)
+{
+    uint8_t sync[] = {sync_word[0], sync_word[1]};
+    int16_t state = radio.setBitRate(bit_rate); // also enters standby
+    if (state == RADIOLIB_ERR_NONE)
+        state = radio.setSyncWord(sync, 2);
+    if (state == RADIOLIB_ERR_NONE)
+        state = radio.fixedPacketLengthMode(length);
+    // Drop a packet that ended while switching
+    receivedFlag = false;
+    rssi_sampled = false;
+    if (state == RADIOLIB_ERR_NONE)
+        state = radio.startReceive();
+    return state;
+}
+
+bool WeatherSensor::receiveRaw(uint8_t *buf, size_t length)
+{
+    trackRssi();
+    if (!receivedFlag)
+        return false;
+    receivedFlag = false;
+
+    const int state = radio.readData(buf, length);
+    if (!rssi_sampled)
+        rssi = NAN;
+    rssi_sampled = false;
+    radio.startReceive();
+    return state == RADIOLIB_ERR_NONE;
+}
+#endif
+
 DecodeStatus WeatherSensor::getMessage(void)
 {
     uint8_t recvData[MSG_BUF_SIZE];
     DecodeStatus decode_res = DECODE_INVALID;
+
+#if defined(USE_SX1276)
+    trackRssi();
+#endif
 
     // Receive data
     if (receivedFlag)
@@ -452,7 +532,14 @@ DecodeStatus WeatherSensor::getMessage(void)
         receivedFlag = false;
 
         int state = radio.readData(recvData, MSG_BUF_SIZE);
+#if defined(USE_SX1276)
+        // NAN: frame was over before trackRssi() got a chance to sample the level
+        if (!rssi_sampled)
+            rssi = NAN;
+        rssi_sampled = false;
+#else
         rssi = radio.getRSSI();
+#endif
         radio.startReceive();
 
         if (state == RADIOLIB_ERR_NONE)

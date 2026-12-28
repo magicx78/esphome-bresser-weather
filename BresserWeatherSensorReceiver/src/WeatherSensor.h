@@ -89,6 +89,7 @@
 // 20260202 Added forward declaration of WeatherSensorReceiver namespace
 // 20260221 Improved memory safety
 // 20260430 Added setSensorsCfg() variant with rx_flags and enabled decoders
+// 20261108 Updated to RadioLib 8.0.0
 //
 // ToDo:
 // -
@@ -163,6 +164,9 @@ namespace WeatherSensorReceiver {
 // Message buffer size
 #define MSG_BUF_SIZE            27
 
+// [ESPHome fork] Number of bytes in the SX127x FIFO after which the RSSI is sampled
+#define RSSI_FIFO_THRESHOLD     4
+
 // Radio message decoding status
 typedef enum DecodeStatus {
     DECODE_INVALID, DECODE_OK, DECODE_PAR_ERR, DECODE_CHK_ERR, DECODE_DIG_ERR, DECODE_SKIP, DECODE_FULL
@@ -196,9 +200,9 @@ class WeatherSensor {
         /*!
         \brief Presence check and initialization of radio module.
 
-        \returns RADIOLIB_ERR_NONE on success (otherwise does never return).
+        \returns RADIOLIB_ERR_NONE on success, RadioLib error code otherwise.
         */
-        int16_t begin(uint8_t max_sensors_default = MAX_SENSORS_DEFAULT, bool init_filters = true, double frequency_offset = 0.0);
+        int16_t begin(uint8_t max_sensors_default = MAX_SENSORS_DEFAULT, bool init_filters = true, int32_t frequency_offset = 0);
 
         /*!
         \brief Reset radio transceiver
@@ -236,6 +240,27 @@ class WeatherSensor {
         \returns DecodeStatus
         */
         DecodeStatus    getMessage(void);
+
+#if defined(USE_SX1276)
+        /*!
+        \brief [ESPHome fork] Receive with other settings than those of begin(), on the same
+        frequency. Use receiveRaw() until the settings of begin() are restored.
+
+        \param bit_rate      bit rate in Baud
+        \param sync_word     two sync word bytes
+        \param length        packet length in bytes, without sync word
+
+        \returns RADIOLIB_ERR_NONE on success
+        */
+        int16_t setRadioProfile(uint32_t bit_rate, const uint8_t (&sync_word)[2], uint8_t length);
+
+        /*!
+        \brief [ESPHome fork] Non-blocking reception without decoding. Updates rssi.
+
+        \returns true if a packet was stored in buf
+        */
+        bool    receiveRaw(uint8_t *buf, size_t length);
+#endif
 
         /*!
         \brief Decode message
@@ -517,6 +542,15 @@ class WeatherSensor {
 
     private:
         struct Sensor *pData; //!< pointer to slot in sensor data array
+
+        #if defined(USE_SX1276)
+        bool rssi_sampled = false; //!< [ESPHome fork] rssi belongs to the frame being received
+
+        /*!
+         * \brief Sample RSSI while a frame is being received (called by getMessage())
+         */
+        void trackRssi(void);
+        #endif
 
         /*!
          * Initialize list from Preferences or array

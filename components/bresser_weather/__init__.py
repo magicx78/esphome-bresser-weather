@@ -10,7 +10,9 @@ from pathlib import Path
 from esphome import pins
 import esphome.codegen as cg
 import esphome.config_validation as cv
-from esphome.const import CONF_ID
+from esphome.const import CONF_ID, CONF_TIMEOUT
+from esphome.core import CORE
+from esphome.coroutine import CoroPriority, coroutine_with_priority
 
 CODEOWNERS = ["@magicx78"]
 DEPENDENCIES = ["esp32"]
@@ -39,6 +41,19 @@ CONF_DECODERS = "decoders"
 CONF_MAX_SENSORS = "max_sensors"
 CONF_EXTRA_PROTOCOLS = "extra_protocols"
 CONF_EXTRA_LISTEN_TIME = "extra_listen_time"
+
+# Shared by the sensor and binary_sensor platforms
+CONF_BRESSER_WEATHER_ID = "bresser_weather_id"
+CONF_SENSOR_ID = "sensor_id"
+
+
+def sensor_id_validator(value):
+    """Validate a 32 bit transmitter ID (hex string or integer)."""
+    value = cv.hex_int(value)
+    if not 0 <= value <= 0xFFFFFFFF:
+        raise cv.Invalid("sensor_id must fit in 32 bits")
+    return value
+
 
 DECODER_FLAGS = {
     "5in1": "BRESSER_5_IN_1",
@@ -81,8 +96,47 @@ CONFIG_SCHEMA = cv.Schema(
                 max=cv.TimePeriod(seconds=60),
             ),
         ),
+        # Values of a sensor that has not been heard for this long become
+        # unknown instead of being shown as current forever.
+        cv.Optional(CONF_TIMEOUT, default="30min"): cv.Any(
+            cv.one_of("never", lower=True), cv.positive_time_period_milliseconds
+        ),
     }
 ).extend(cv.COMPONENT_SCHEMA)
+
+CONFIG_SCHEMA = cv.All(CONFIG_SCHEMA, cv.only_with_arduino)
+
+
+# ESPHome applies the user's platformio_options at FINAL priority, where a plain
+# string would replace our entry. Run after that and extend whatever is there.
+@coroutine_with_priority(CoroPriority.FINAL - 1)
+async def _add_lib_extra_dir():
+    lib_root = str(_LIB_DIR.parent)
+    current = CORE.platformio_options.get("lib_extra_dirs", [])
+    if isinstance(current, str):
+        cg.add_platformio_option("lib_extra_dirs", [current, lib_root])
+    elif lib_root not in current:
+        cg.add_platformio_option("lib_extra_dirs", [lib_root])
+
+
+def _add_vendored_library():
+    """Make the vendored receiver library available to either ESP32 toolchain."""
+    name = "BresserWeatherSensorReceiver"
+    if getattr(CORE, "using_toolchain_esp_idf", False):
+        # Native ESP-IDF toolchain: local libraries are referenced by file:// URL.
+        # Dependencies are taken from library.json.
+        cg.add_library(name, None, _LIB_DIR.as_uri())
+        return
+
+    # PlatformIO toolchain: lib_extra_dirs (rather than a file:// URL on
+    # lib_deps) sidesteps PIO's broken Windows file-URI parser.
+    CORE.add_job(_add_lib_extra_dir)
+    cg.add_library(name, None)
+
+    # chain+ makes PIO also scan project-level lib_deps when resolving
+    # transitive includes from our local lib's .cpp files (<ArduinoJson.h>).
+    # A mode set by the user is applied later and takes precedence.
+    cg.add_platformio_option("lib_ldf_mode", "chain+")
 
 
 async def to_code(config):
@@ -100,6 +154,9 @@ async def to_code(config):
     cg.add(var.set_extra_protocols(extra_mask))
     cg.add(var.set_extra_listen_time(config[CONF_EXTRA_LISTEN_TIME]))
 
+    timeout = config[CONF_TIMEOUT]
+    cg.add(var.set_timeout(0 if timeout == "never" else timeout))
+
     cg.add_build_flag(f"-DPIN_RECEIVER_CS={config[CONF_CS_PIN]}")
     cg.add_build_flag(f"-DPIN_RECEIVER_IRQ={config[CONF_DIO0_PIN]}")
     cg.add_build_flag(f"-DPIN_RECEIVER_GPIO={config[CONF_DIO1_PIN]}")
@@ -115,22 +172,13 @@ async def to_code(config):
     cg.add_build_flag("-DLIGHTNING_USE_PREFS")
     cg.add_build_flag("-DRAINGAUGE_USE_PREFS")
 
-    # Make the vendored BresserWeatherSensorReceiver library discoverable
-    # by PlatformIO. lib_extra_dirs (rather than a file:// URL on lib_deps)
-    # sidesteps PIO's broken Windows file-URI parser.
-    cg.add_platformio_option("lib_extra_dirs", str(_LIB_DIR.parent.resolve()))
-    cg.add_library("BresserWeatherSensorReceiver", None)
+    # Arduino core libraries used by RadioLib and the vendored library. ESPHome
+    # disables unused core libraries, so they have to be requested explicitly.
+    cg.add_library("SPI", None)
+    cg.add_library("Preferences", None)
 
-    # PIO auto-resolves library.json dependencies only for libs fetched from
-    # the registry or git, not for libs discovered via lib_extra_dirs — so we
-    # mirror the deps here. library.json keeps them documented for humans.
-    cg.add_library("RadioLib", "7.6.0")
-    cg.add_library("bblanchon/ArduinoJson", "7.2.0")
-    # Preferences and SPI are bundled with the arduino-esp32 framework
-    # (no separate PIO lib_deps entry needed).
+    # Keep in sync with BresserWeatherSensorReceiver/library.json.
+    cg.add_library("jgromes/RadioLib", "8.0.0")
+    cg.add_library("bblanchon/ArduinoJson", "7.4.3")
 
-    # chain+ makes PIO also scan project-level lib_deps when resolving
-    # transitive includes from our local lib's .cpp files. Without this,
-    # BresserWeatherSensorReceiver/src/WeatherSensorConfig.cpp can't find
-    # <ArduinoJson.h> even though the library is installed.
-    cg.add_platformio_option("lib_ldf_mode", "chain+")
+    _add_vendored_library()

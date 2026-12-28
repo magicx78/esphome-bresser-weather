@@ -17,7 +17,7 @@ which is the default.
 | | CO2 | `co2` |
 | | HCHO/VOC | `formaldehyde`, `voc_level` (1 = bad, 5 = very good) |
 | `lightning` | Lightning sensor | `lightning_count`, `lightning_distance` |
-| `leakage` | Water leakage sensor | `leak` |
+| `leakage` | Water leakage sensor | `leak` (`binary_sensor:`) |
 
 ## Other brands: received in turns
 
@@ -61,6 +61,8 @@ Limits:
 
 - The WH24 uses the same format as the WH65 with different wind and rain
   factors. It is decoded as a WH65, so its wind and rain values are wrong.
+- These messages last only a few milliseconds, so `rssi` is often missing or
+  close to the noise floor.
 - 433 MHz sensors cannot be received with an 868 MHz board.
 
 The decoders are tested against captures published by the

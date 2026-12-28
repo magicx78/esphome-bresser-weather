@@ -48,7 +48,8 @@ bool decode_extra(const uint8_t *msg, size_t len, uint8_t protocols, ExtraReadin
 /// packet keeps a second Bresser sensor from being hidden permanently.
 class ProfileScheduler {
  public:
-  void configure(uint8_t extra_profiles, uint32_t listen_ms) {
+  void configure(uint8_t extra_profiles, uint32_t listen_ms, uint32_t now) {
+    since_ = now;
     extra_profiles_ = extra_profiles;
     listen_ms_ = listen_ms;
   }

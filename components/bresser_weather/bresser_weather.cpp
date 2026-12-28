@@ -4,16 +4,17 @@
 
 #include <SPI.h>
 
-// Interrupt handler of the vendored library (WeatherSensor.cpp).
-extern void setFlag();
+#include <cmath>
 
 namespace esphome {
 namespace bresser_weather {
 
 static const char *const TAG = "bresser_weather";
 
-static volatile bool extra_received = false;
-static void IRAM_ATTR on_extra_received() { extra_received = true; }
+/// How often reception timeouts are checked.
+static const uint32_t CHECK_INTERVAL_MS = 10000;
+/// Re-initialize the radio if no valid frame at all was received for this long.
+static const uint32_t RADIO_WATCHDOG_MS = 10 * 60 * 1000;
 
 void BresserWeatherHub::setup() {
   ESP_LOGCONFIG(TAG, "Setting up Bresser weather receiver…");
@@ -33,93 +34,142 @@ void BresserWeatherHub::setup() {
   ESP_LOGI(TAG, "Radio init OK on %s", RECEIVER_CHIP);
 
   const uint8_t fast = extra_protocols_ & (EXTRA_FINEOFFSET | EXTRA_LACROSSE_TX29);
-  if (fast != 0)
-    extra_profiles_.push_back({17.241f, fast});
-  if (extra_protocols_ & EXTRA_LACROSSE_TX35)
-    extra_profiles_.push_back({9.579f, EXTRA_LACROSSE_TX35});
-  scheduler_.configure(extra_profiles_.size(), extra_listen_ms_);
+  if (fast != 0) {
+    extra_profiles_.push_back({17241, fast});
+  }
+  if (extra_protocols_ & EXTRA_LACROSSE_TX35) {
+    extra_profiles_.push_back({9579, EXTRA_LACROSSE_TX35});
+  }
+
+  const uint32_t now = millis();
+  scheduler_.configure(extra_profiles_.size(), extra_listen_ms_, now);
+  last_packet_ms_ = now;
+  for (auto &station : stations_) {
+    station.last_seen_ms = now;
+  }
 }
 
 void BresserWeatherHub::loop() {
-  const uint32_t now = millis();
-  const uint8_t wanted = scheduler_.update(now);
-  if (wanted != profile_ && (last_switch_error_ms_ == 0 || now - last_switch_error_ms_ >= 1000)) {
-    if (this->switch_profile_(wanted)) {
-      profile_ = wanted;
-      last_switch_error_ms_ = 0;
-      this->status_clear_warning();
-    } else {
-      last_switch_error_ms_ = now | 1;  // 0 means "no error"
-      this->status_set_warning();
-    }
-  }
-  if (last_switch_error_ms_ != 0) {
-    return;  // radio settings are undefined until a switch succeeds
-  }
-  if (profile_ != 0) {
-    this->receive_extra_();
-    return;
+  if (this->update_profile_()) {
+    this->receive_();
   }
 
-  int status = ws_.getMessage();
-  if (status != DECODE_OK) {
-    return;
+  const uint32_t now = millis();
+  if (now - last_check_ms_ >= CHECK_INTERVAL_MS) {
+    last_check_ms_ = now;
+    this->check_timeouts_();
+    this->check_radio_();
   }
-  last_packet_ms_ = millis();
-  scheduler_.on_bresser_packet(last_packet_ms_);
-  this->process_decoded_();
 }
 
-bool BresserWeatherHub::switch_profile_(uint8_t profile) {
-  auto &radio = WeatherSensorReceiver::radio;
-  // Same carrier and receiver bandwidth for all profiles; begin() already set
-  // them. Bresser values must match WeatherSensor::begin().
-  uint8_t bresser_sync[] = {0xAA, 0x2D};
-  uint8_t extra_sync[] = {0x2D, 0xD4};
-  const bool bresser = profile == 0;
-
-  int16_t state = radio.setBitRate(bresser ? 8.21f : extra_profiles_[profile - 1].bit_rate);
-  if (state == RADIOLIB_ERR_NONE)
-    state = radio.setSyncWord(bresser ? bresser_sync : extra_sync, 2);
-  if (state == RADIOLIB_ERR_NONE)
-    state = radio.fixedPacketLengthMode(bresser ? MSG_BUF_SIZE : EXTRA_PACKET_SIZE);
-  if (state == RADIOLIB_ERR_NONE) {
-    extra_received = false;
-    radio.setPacketReceivedAction(bresser ? setFlag : on_extra_received);
-    state = radio.startReceive();
+void BresserWeatherHub::receive_() {
+  if (profile_ == 0) {
+    if (ws_.getMessage() == DECODE_OK) {
+      last_packet_ms_ = millis();
+      scheduler_.on_bresser_packet(last_packet_ms_);
+      this->status_clear_warning();
+      this->process_decoded_();
+    }
+    return;
   }
-  if (state != RADIOLIB_ERR_NONE) {
-    ESP_LOGW(TAG, "Switching radio to profile %u failed, code=%d", profile, state);
+
+  uint8_t buf[EXTRA_PACKET_SIZE];
+  ExtraReading reading;
+  if (ws_.receiveRaw(buf, sizeof(buf)) &&
+      decode_extra(buf, sizeof(buf), extra_profiles_[profile_ - 1].protocols, reading)) {
+    last_packet_ms_ = millis();
+    this->status_clear_warning();
+    this->publish_extra_(reading, ws_.rssi);
+  }
+}
+
+/// Apply the radio settings the scheduler asks for. Returns false while the
+/// radio is not usable because that failed.
+bool BresserWeatherHub::update_profile_() {
+  // Bresser values must match WeatherSensor::begin()
+  static const uint8_t BRESSER_SYNC[2] = {0xAA, 0x2D};
+  static const uint8_t EXTRA_SYNC[2] = {0x2D, 0xD4};
+
+  const uint32_t now = millis();
+  const uint8_t wanted = scheduler_.update(now);
+  if (wanted == profile_ && !switch_failed_) {
+    return true;
+  }
+  if (switch_failed_ && now - last_switch_ms_ < 1000) {
     return false;
   }
-  ESP_LOGV(TAG, "Radio profile %u", profile);
+  last_switch_ms_ = now;
+  const int16_t state =
+      wanted == 0 ? ws_.setRadioProfile(8210, BRESSER_SYNC, MSG_BUF_SIZE)
+                  : ws_.setRadioProfile(extra_profiles_[wanted - 1].bit_rate, EXTRA_SYNC, EXTRA_PACKET_SIZE);
+  switch_failed_ = state != 0;
+  if (switch_failed_) {
+    ESP_LOGW(TAG, "Switching radio to profile %u failed, code=%d", wanted, state);
+    this->status_set_warning();
+    return false;
+  }
+  profile_ = wanted;
+  ESP_LOGV(TAG, "Radio profile %u", wanted);
   return true;
 }
 
-void BresserWeatherHub::receive_extra_() {
-  if (!extra_received) {
+void BresserWeatherHub::add_station_(uint32_t sensor_id) {
+  for (const auto &station : stations_) {
+    if (station.sensor_id == sensor_id) {
+      return;
+    }
+  }
+  stations_.push_back({sensor_id, 0, false});
+}
+
+void BresserWeatherHub::mark_seen_(uint32_t sensor_id) {
+  for (auto &station : stations_) {
+    if (station.sensor_id == sensor_id) {
+      station.last_seen_ms = millis();
+      station.online = true;
+    }
+  }
+}
+
+void BresserWeatherHub::check_timeouts_() {
+  if (timeout_ms_ == 0) {
     return;
   }
-  extra_received = false;
+  const uint32_t now = millis();
+  for (auto &station : stations_) {
+    if (!station.online || now - station.last_seen_ms < timeout_ms_) {
+      continue;
+    }
+    station.online = false;
+    ESP_LOGW(TAG, "Nothing received from 0x%08X for %u min, values are now unknown", (unsigned) station.sensor_id,
+             (unsigned) (timeout_ms_ / 60000));
+    // The rain counter and the battery state stay valid while there is no reception
+    for (BresserField field : {FIELD_TEMPERATURE, FIELD_HUMIDITY, FIELD_WIND_SPEED, FIELD_WIND_GUST,
+                               FIELD_WIND_DIRECTION, FIELD_UV, FIELD_LIGHT, FIELD_RSSI, FIELD_GLOBE_TEMPERATURE,
+                               FIELD_SOIL_MOISTURE, FIELD_PM_1_0, FIELD_PM_2_5, FIELD_PM_10_0, FIELD_CO2,
+                               FIELD_FORMALDEHYDE, FIELD_VOC_LEVEL}) {
+      this->publish_sensor_(station.sensor_id, field, NAN);
+    }
+  }
+}
 
-  auto &radio = WeatherSensorReceiver::radio;
-  uint8_t buf[EXTRA_PACKET_SIZE];
-  // Read before anything restarts the receiver: FSK mode has no packet RSSI.
-  const float rssi = radio.getRSSI(true, true);
-  const int16_t state = radio.readData(buf, sizeof(buf));
-  radio.startReceive();
-  if (state != RADIOLIB_ERR_NONE) {
+void BresserWeatherHub::check_radio_() {
+  if (millis() - last_packet_ms_ < RADIO_WATCHDOG_MS) {
     return;
   }
-
-  ExtraReading reading;
-  if (decode_extra(buf, sizeof(buf), extra_profiles_[profile_ - 1].protocols, reading)) {
-    this->publish_extra_(reading, rssi);
+  last_packet_ms_ = millis();  // next attempt after another interval
+  ESP_LOGW(TAG, "No valid frame for %u min, re-initializing radio", (unsigned) (RADIO_WATCHDOG_MS / 60000));
+  this->status_set_warning();
+  const int16_t state = ws_.begin();
+  if (state != 0) {
+    ESP_LOGE(TAG, "Radio re-init failed, code=%d", state);
   }
+  profile_ = 0;  // begin() restores the Bresser settings
 }
 
 void BresserWeatherHub::publish_extra_(const ExtraReading &r, float rssi) {
   ESP_LOGD(TAG, "RX id=0x%08X model=%s rssi=%.1f batt_ok=%d", (unsigned) r.id, r.model, rssi, r.battery_ok);
+  this->mark_seen_(r.id);
   const struct {
     BresserField field;
     const char *name;
@@ -141,39 +191,43 @@ void BresserWeatherHub::publish_extra_(const ExtraReading &r, float rssi) {
       this->publish_sensor_(r.id, v.field, v.value);
     }
   }
-  this->publish_sensor_(r.id, FIELD_RSSI, rssi);
+  if (!std::isnan(rssi)) {
+    this->publish_sensor_(r.id, FIELD_RSSI, rssi);
+  }
   this->publish_sensor_(r.id, FIELD_BATTERY_OK, r.battery_ok ? 1.0f : 0.0f);
+  this->publish_binary_sensor_(r.id, FIELD_BATTERY_LOW, !r.battery_ok);
 }
 
 // Fields shared by weather stations, thermo-/hygrometers and pool thermometers.
 void BresserWeatherHub::publish_weather_(const WeatherSensor::Sensor &s) {
   if (s.w.temp_ok) {
     ESP_LOGD(TAG, "  temp=%.1f°C", s.w.temp_c);
-    this->publish_sensor_(s.sensor_id, FIELD_TEMPERATURE, s.w.temp_c);
+    this->publish_checked_(s.sensor_id, FIELD_TEMPERATURE, s.w.temp_c, -50.0f, 60.05f);
   }
   if (s.w.humidity_ok) {
     ESP_LOGD(TAG, "  humidity=%u%%", s.w.humidity);
-    this->publish_sensor_(s.sensor_id, FIELD_HUMIDITY, (float) s.w.humidity);
+    this->publish_checked_(s.sensor_id, FIELD_HUMIDITY, (float) s.w.humidity, 1.0f, 100.0f);
   }
   if (s.w.wind_ok) {
-    ESP_LOGD(TAG, "  wind avg=%.1f gust=%.1f dir=%.0f",
-             s.w.wind_avg_meter_sec, s.w.wind_gust_meter_sec, s.w.wind_direction_deg);
-    this->publish_sensor_(s.sensor_id, FIELD_WIND_SPEED, s.w.wind_avg_meter_sec);
-    this->publish_sensor_(s.sensor_id, FIELD_WIND_GUST, s.w.wind_gust_meter_sec);
-    this->publish_sensor_(s.sensor_id, FIELD_WIND_DIRECTION, s.w.wind_direction_deg);
+    ESP_LOGD(TAG, "  wind avg=%.1f gust=%.1f dir=%.0f", s.w.wind_avg_meter_sec, s.w.wind_gust_meter_sec,
+             s.w.wind_direction_deg);
+    this->publish_checked_(s.sensor_id, FIELD_WIND_SPEED, s.w.wind_avg_meter_sec, 0.0f, 100.0f);
+    this->publish_checked_(s.sensor_id, FIELD_WIND_GUST, s.w.wind_gust_meter_sec, 0.0f, 100.0f);
+    this->publish_checked_(s.sensor_id, FIELD_WIND_DIRECTION, s.w.wind_direction_deg, 0.0f, 360.0f);
   }
   if (s.w.rain_ok) {
     ESP_LOGD(TAG, "  rain=%.1fmm", s.w.rain_mm);
-    this->publish_sensor_(s.sensor_id, FIELD_RAIN, s.w.rain_mm);
+    this->publish_checked_(s.sensor_id, FIELD_RAIN, s.w.rain_mm, 0.0f, 99999.9f);
   }
   if (s.w.uv_ok) {
-    this->publish_sensor_(s.sensor_id, FIELD_UV, s.w.uv);
+    this->publish_checked_(s.sensor_id, FIELD_UV, s.w.uv, 0.0f, 30.0f);
   }
   if (s.w.light_ok) {
-    this->publish_sensor_(s.sensor_id, FIELD_LIGHT, s.w.light_lux);
+    this->publish_checked_(s.sensor_id, FIELD_LIGHT, s.w.light_lux, 0.0f, 250000.0f);
   }
-  if (s.w.tglobe_ok) {
-    this->publish_sensor_(s.sensor_id, FIELD_GLOBE_TEMPERATURE, s.w.tglobe_c);
+  // The other decoders leave tglobe_ok untouched
+  if (s.s_type == SENSOR_TYPE_WEATHER8 && s.decoder == DECODER_7IN1 && s.w.tglobe_ok) {
+    this->publish_checked_(s.sensor_id, FIELD_GLOBE_TEMPERATURE, s.w.tglobe_c, -50.0f, 100.0f);
   }
 }
 
@@ -185,7 +239,9 @@ void BresserWeatherHub::process_decoded_() {
     }
 
     ESP_LOGD(TAG, "RX id=0x%08X type=%u chan=%u dec=%u rssi=%.1f batt_ok=%d",
-             s.sensor_id, s.s_type, s.chan, s.decoder, s.rssi, s.battery_ok);
+             (unsigned) s.sensor_id, s.s_type, s.chan, s.decoder, s.rssi, s.battery_ok);
+    this->mark_seen_(s.sensor_id);
+    bool battery_valid = true;
 
     // s.w, s.soil, s.pm, ... share memory: read only the member that belongs
     // to the sensor type. Type numbers overlap between decoders (9 is both a
@@ -196,7 +252,7 @@ void BresserWeatherHub::process_decoded_() {
       this->publish_sensor_(s.sensor_id, FIELD_LIGHTNING_DISTANCE, s.lgt.distance_km);
     } else if (s.decoder == DECODER_LEAKAGE) {
       ESP_LOGD(TAG, "  leak=%d", s.leak.alarm);
-      this->publish_sensor_(s.sensor_id, FIELD_LEAK, s.leak.alarm ? 1.0f : 0.0f);
+      this->publish_binary_sensor_(s.sensor_id, FIELD_LEAK, s.leak.alarm);
     } else {
       switch (s.s_type) {
         case SENSOR_TYPE_WEATHER0:  // 5-in-1, professional rain gauge
@@ -204,6 +260,10 @@ void BresserWeatherHub::process_decoded_() {
         case SENSOR_TYPE_WEATHER3:  // 3-in-1
         case SENSOR_TYPE_WEATHER8:  // 8-in-1
           this->publish_weather_(s);
+          // 6-in-1 rain messages do not contain the battery flag
+          if (s.decoder == DECODER_6IN1 && !s.w.temp_ok) {
+            battery_valid = false;
+          }
           break;
         case SENSOR_TYPE_THERMO_HYGRO:
         case SENSOR_TYPE_POOL_THERMO:
@@ -214,7 +274,7 @@ void BresserWeatherHub::process_decoded_() {
         case SENSOR_TYPE_SOIL:
           if (s.decoder == DECODER_6IN1) {
             ESP_LOGD(TAG, "  soil temp=%.1f°C moisture=%u%%", s.soil.temp_c, s.soil.moisture);
-            this->publish_sensor_(s.sensor_id, FIELD_TEMPERATURE, s.soil.temp_c);
+            this->publish_checked_(s.sensor_id, FIELD_TEMPERATURE, s.soil.temp_c, -50.0f, 60.05f);
             this->publish_sensor_(s.sensor_id, FIELD_SOIL_MOISTURE, s.soil.moisture);
           }
           break;
@@ -245,17 +305,45 @@ void BresserWeatherHub::process_decoded_() {
       }
     }
 
-    this->publish_sensor_(s.sensor_id, FIELD_RSSI, s.rssi);
-    this->publish_sensor_(s.sensor_id, FIELD_BATTERY_OK, s.battery_ok ? 1.0f : 0.0f);
+    // NAN: level could not be sampled while the frame was on air
+    if (!std::isnan(s.rssi)) {
+      this->publish_sensor_(s.sensor_id, FIELD_RSSI, s.rssi);
+    }
+    if (battery_valid) {
+      this->publish_sensor_(s.sensor_id, FIELD_BATTERY_OK, s.battery_ok ? 1.0f : 0.0f);
+      this->publish_binary_sensor_(s.sensor_id, FIELD_BATTERY_LOW, !s.battery_ok);
+    }
 
+    // Free the slot. No data is lost: every message publishes the fields it
+    // carries right away, and nothing has to be accumulated across messages.
+    // Keeping slots would let foreign sensors in range fill the table.
     s.valid = false;
   }
+}
+
+void BresserWeatherHub::publish_checked_(uint32_t sensor_id, BresserField field, float value, float min, float max) {
+  if (value < min || value > max) {
+    ESP_LOGW(TAG, "Ignoring implausible value %.1f from 0x%08X (field %u)", value, (unsigned) sensor_id,
+             (unsigned) field);
+    return;
+  }
+  this->publish_sensor_(sensor_id, field, value);
+}
+
+void BresserWeatherHub::publish_binary_sensor_(uint32_t sensor_id, BresserField field, bool value) {
+#ifdef USE_BINARY_SENSOR
+  for (auto &b : binary_bindings_) {
+    if (b.sensor_id == sensor_id && b.field == field) {
+      b.target->publish_state(value);
+    }
+  }
+#endif
 }
 
 void BresserWeatherHub::publish_sensor_(uint32_t sensor_id, BresserField field, float value) {
 #ifdef USE_SENSOR
   for (auto &b : bindings_) {
-    if (b.sensor_id == sensor_id && b.field == field && b.target != nullptr) {
+    if (b.sensor_id == sensor_id && b.field == field) {
       b.target->publish_state(value);
     }
   }
@@ -267,15 +355,33 @@ void BresserWeatherHub::dump_config() {
   ESP_LOGCONFIG(TAG, "  Radio chip: %s", RECEIVER_CHIP);
   ESP_LOGCONFIG(TAG, "  SPI pins: SCK=%d MISO=%d MOSI=%d CS=%d", sck_pin_, miso_pin_, mosi_pin_, cs_pin_);
   ESP_LOGCONFIG(TAG, "  Radio pins: IRQ=%d RST=%d GPIO/DIO1=%d", PIN_RECEIVER_IRQ, PIN_RECEIVER_RST, PIN_RECEIVER_GPIO);
+  if (timeout_ms_ == 0) {
+    ESP_LOGCONFIG(TAG, "  Reception timeout: never");
+  } else {
+    ESP_LOGCONFIG(TAG, "  Reception timeout: %u min", (unsigned) (timeout_ms_ / 60000));
+  }
   for (const auto &p : extra_profiles_) {
-    ESP_LOGCONFIG(TAG, "  Extra protocols at %.3f kbps:%s%s%s, listening %u ms at a time", p.bit_rate,
+    ESP_LOGCONFIG(TAG, "  Extra protocols at %u Baud:%s%s%s, listening %u ms at a time", (unsigned) p.bit_rate,
                   (p.protocols & EXTRA_FINEOFFSET) ? " fineoffset" : "",
                   (p.protocols & EXTRA_LACROSSE_TX29) ? " lacrosse_tx29" : "",
                   (p.protocols & EXTRA_LACROSSE_TX35) ? " lacrosse_tx35" : "", (unsigned) extra_listen_ms_);
   }
+  for (const auto &station : stations_) {
+    ESP_LOGCONFIG(TAG, "  Sensor ID: 0x%08X", (unsigned) station.sensor_id);
+  }
 #ifdef USE_SENSOR
-  ESP_LOGCONFIG(TAG, "  Registered sensor bindings: %u", (unsigned) bindings_.size());
+  for (const auto &b : bindings_) {
+    LOG_SENSOR("    ", "Sensor", b.target);
+  }
 #endif
+#ifdef USE_BINARY_SENSOR
+  for (const auto &b : binary_bindings_) {
+    LOG_BINARY_SENSOR("    ", "Binary Sensor", b.target);
+  }
+#endif
+  if (this->is_failed()) {
+    ESP_LOGE(TAG, "  Radio not found, check wiring and pin numbers");
+  }
 }
 
 }  // namespace bresser_weather

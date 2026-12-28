@@ -1,5 +1,4 @@
-// Host test: g++ -std=c++17 -Wall -Wextra -Werror -Icomponents/bresser_weather
-//   tests/test_extra_protocols.cpp components/bresser_weather/extra_protocols.cpp -o /tmp/t && /tmp/t
+// Host test for the non-Bresser decoders and the radio schedule. Run with tests/run.sh.
 // Messages are real captures published in the rtl_433 documentation.
 
 #include "extra_protocols.h"
@@ -72,10 +71,9 @@ int main() {
   // One station every 12 s, across the millis() wrap: no packet may be missed,
   // and both extra profiles get their turn.
   ProfileScheduler one;
-  one.configure(2, 8000);
-  uint32_t start = 0xFFFF0000u, listened[3] = {0, 0, 0};
+    uint32_t start = 0xFFFF0000u, listened[3] = {0, 0, 0};
   int missed = 0;
-  one.update(start);
+  one.configure(2, 8000, start);
   for (uint32_t t = 0; t < 600000; t += 100) {
     uint8_t p = one.update(start + t);
     listened[p] += 100;
@@ -88,13 +86,13 @@ int main() {
   }
   printf("one station: missed %d of 50, listened %u/%u/%u ms\n", missed, (unsigned) listened[0],
          (unsigned) listened[1], (unsigned) listened[2]);
-  CHECK(missed <= 1);
+  CHECK(missed == 0);
   CHECK(listened[1] > 80000 && listened[2] > 80000);
 
   // Two stations with a fixed offset: neither may be hidden permanently.
   for (uint32_t offset = 1500; offset < 12000; offset += 500) {
     ProfileScheduler two;
-    two.configure(1, 8000);
+    two.configure(1, 8000, 0);
     int got_a = 0, got_b = 0;
     for (uint32_t t = 0; t < 600000; t += 100) {
       if (two.update(t) != 0)

@@ -20,7 +20,11 @@ from esphome.const import (
     DEVICE_CLASS_WIND_SPEED,
     DEVICE_CLASS_SIGNAL_STRENGTH,
     DEVICE_CLASS_ILLUMINANCE,
+    DEVICE_CLASS_PRECIPITATION,
+    DEVICE_CLASS_WIND_DIRECTION,
+    ENTITY_CATEGORY_DIAGNOSTIC,
     STATE_CLASS_MEASUREMENT,
+    STATE_CLASS_MEASUREMENT_ANGLE,
     STATE_CLASS_TOTAL_INCREASING,
     UNIT_CELSIUS,
     UNIT_PERCENT,
@@ -36,10 +40,14 @@ from esphome.const import (
     UNIT_PARTS_PER_MILLION,
 )
 
-from . import BresserWeatherHub, BresserField
+from . import (
+    CONF_BRESSER_WEATHER_ID,
+    CONF_SENSOR_ID,
+    BresserField,
+    BresserWeatherHub,
+    sensor_id_validator,
+)
 
-CONF_BRESSER_WEATHER_ID = "bresser_weather_id"
-CONF_SENSOR_ID = "sensor_id"
 CONF_TEMPERATURE = "temperature"
 CONF_HUMIDITY = "humidity"
 CONF_WIND_SPEED = "wind_speed"
@@ -60,7 +68,6 @@ CONF_FORMALDEHYDE = "formaldehyde"
 CONF_VOC_LEVEL = "voc_level"
 CONF_LIGHTNING_COUNT = "lightning_count"
 CONF_LIGHTNING_DISTANCE = "lightning_distance"
-CONF_LEAK = "leak"
 
 FIELDS = {
     CONF_TEMPERATURE: (
@@ -104,7 +111,8 @@ FIELDS = {
         sensor.sensor_schema(
             unit_of_measurement=UNIT_DEGREES,
             accuracy_decimals=0,
-            state_class=STATE_CLASS_MEASUREMENT,
+            device_class=DEVICE_CLASS_WIND_DIRECTION,
+            state_class=STATE_CLASS_MEASUREMENT_ANGLE,
         ),
     ),
     CONF_RAIN: (
@@ -112,6 +120,7 @@ FIELDS = {
         sensor.sensor_schema(
             unit_of_measurement=UNIT_MILLIMETER,
             accuracy_decimals=1,
+            device_class=DEVICE_CLASS_PRECIPITATION,
             state_class=STATE_CLASS_TOTAL_INCREASING,
         ),
     ),
@@ -139,6 +148,7 @@ FIELDS = {
             accuracy_decimals=0,
             device_class=DEVICE_CLASS_SIGNAL_STRENGTH,
             state_class=STATE_CLASS_MEASUREMENT,
+            entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
         ),
     ),
     CONF_BATTERY_OK: (
@@ -146,6 +156,7 @@ FIELDS = {
         sensor.sensor_schema(
             unit_of_measurement=UNIT_EMPTY,
             accuracy_decimals=0,
+            entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
         ),
     ),
     CONF_GLOBE_TEMPERATURE: (
@@ -235,28 +246,13 @@ FIELDS = {
             state_class=STATE_CLASS_MEASUREMENT,
         ),
     ),
-    CONF_LEAK: (
-        "FIELD_LEAK",
-        sensor.sensor_schema(
-            unit_of_measurement=UNIT_EMPTY,
-            accuracy_decimals=0,
-        ),
-    ),
 }
-
-
-def _sensor_id_validator(value):
-    if isinstance(value, int):
-        if value < 0 or value > 0xFFFFFFFF:
-            raise cv.Invalid("sensor_id must fit in 32 bits")
-        return value
-    return cv.hex_int(value)
 
 
 CONFIG_SCHEMA = cv.Schema(
     {
         cv.GenerateID(CONF_BRESSER_WEATHER_ID): cv.use_id(BresserWeatherHub),
-        cv.Required(CONF_SENSOR_ID): _sensor_id_validator,
+        cv.Required(CONF_SENSOR_ID): sensor_id_validator,
         **{cv.Optional(key): schema for key, (_, schema) in FIELDS.items()},
     }
 )
