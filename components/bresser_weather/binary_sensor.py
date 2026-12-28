@@ -3,7 +3,11 @@
 import esphome.codegen as cg
 from esphome.components import binary_sensor
 import esphome.config_validation as cv
-from esphome.const import DEVICE_CLASS_BATTERY, ENTITY_CATEGORY_DIAGNOSTIC
+from esphome.const import (
+    DEVICE_CLASS_BATTERY,
+    DEVICE_CLASS_MOISTURE,
+    ENTITY_CATEGORY_DIAGNOSTIC,
+)
 
 from . import (
     CONF_BRESSER_WEATHER_ID,
@@ -14,6 +18,7 @@ from . import (
 )
 
 CONF_BATTERY_LOW = "battery_low"
+CONF_LEAK = "leak"
 
 FIELDS = {
     # On = battery low (Home Assistant convention for device class "battery")
@@ -23,6 +28,11 @@ FIELDS = {
             device_class=DEVICE_CLASS_BATTERY,
             entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
         ),
+    ),
+    # On = water detected
+    CONF_LEAK: (
+        "FIELD_LEAK",
+        binary_sensor.binary_sensor_schema(device_class=DEVICE_CLASS_MOISTURE),
     ),
 }
 

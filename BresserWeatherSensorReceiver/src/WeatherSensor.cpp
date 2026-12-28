@@ -484,6 +484,39 @@ bool WeatherSensor::getData(uint32_t timeout, uint8_t flags, uint8_t type, void 
     return false;
 }
 
+#if defined(USE_SX1276)
+int16_t WeatherSensor::setRadioProfile(uint32_t bit_rate, const uint8_t (&sync_word)[2], uint8_t length)
+{
+    uint8_t sync[] = {sync_word[0], sync_word[1]};
+    int16_t state = radio.setBitRate(bit_rate); // also enters standby
+    if (state == RADIOLIB_ERR_NONE)
+        state = radio.setSyncWord(sync, 2);
+    if (state == RADIOLIB_ERR_NONE)
+        state = radio.fixedPacketLengthMode(length);
+    // Drop a packet that ended while switching
+    receivedFlag = false;
+    rssi_sampled = false;
+    if (state == RADIOLIB_ERR_NONE)
+        state = radio.startReceive();
+    return state;
+}
+
+bool WeatherSensor::receiveRaw(uint8_t *buf, size_t length)
+{
+    trackRssi();
+    if (!receivedFlag)
+        return false;
+    receivedFlag = false;
+
+    const int state = radio.readData(buf, length);
+    if (!rssi_sampled)
+        rssi = NAN;
+    rssi_sampled = false;
+    radio.startReceive();
+    return state == RADIOLIB_ERR_NONE;
+}
+#endif
+
 DecodeStatus WeatherSensor::getMessage(void)
 {
     uint8_t recvData[MSG_BUF_SIZE];

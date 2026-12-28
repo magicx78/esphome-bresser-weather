@@ -21,8 +21,12 @@ struct SX1276 {
   int begin_count{0};
   float level{-100.0f};
   void (*irq)(){nullptr};
-  int beginFSK(const ConfigFSK_t &) { begin_count++; return begin_result; }
-  int fixedPacketLengthMode(int) { return 0; }
+  int beginFSK(const ConfigFSK_t &) { begin_count++; bit_rate = 8210; return begin_result; }
+  uint32_t bit_rate{0};
+  int packet_length{0};
+  int switch_result{0};
+  int setBitRate(uint32_t br) { bit_rate = br; return switch_result; }
+  int fixedPacketLengthMode(int len) { packet_length = len; return 0; }
   int setCRC(bool) { return 0; }
   int setSyncWord(uint8_t *, int) { return 0; }
   void setFifoThreshold(int) {}

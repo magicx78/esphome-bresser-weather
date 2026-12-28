@@ -28,13 +28,15 @@ static bool near(float a, float b) { return std::fabs(a - b) < 0.02f; }
 struct Fixture {
   BresserWeatherHub hub;
   sensor::Sensor s[FIELD_BATTERY_LOW];
-  binary_sensor::BinarySensor low;
+  binary_sensor::BinarySensor low, leak;
 
-  explicit Fixture(uint32_t id, uint32_t timeout = 0) {
+  explicit Fixture(uint32_t id, uint32_t timeout = 0, uint8_t extra = 0) {
     radio.begin_result = 0;
     fake_dio1 = LOW;
     for (int f = 0; f < FIELD_BATTERY_LOW; f++) hub.register_sensor(id, (BresserField) f, &s[f]);
     hub.register_binary_sensor(id, FIELD_BATTERY_LOW, &low);
+    hub.register_binary_sensor(id, FIELD_LEAK, &leak);
+    hub.set_extra_protocols(extra);
     hub.set_timeout(timeout);
     hub.setup();
   }
@@ -42,6 +44,13 @@ struct Fixture {
     memset(radio.frame, 0, sizeof(radio.frame));
     radio.frame[0] = 0xD4;
     memcpy(radio.frame + 1, payload.data(), payload.size());
+    radio.irq();
+    hub.loop();
+  }
+  // Frame of another protocol: the sync word is not part of the data
+  void receive_raw(const std::vector<uint8_t> &payload) {
+    memset(radio.frame, 0xA5, sizeof(radio.frame));
+    memcpy(radio.frame, payload.data(), payload.size());
     radio.irq();
     hub.loop();
   }
@@ -175,6 +184,84 @@ int main() {
     CHECK(f.count(FIELD_BATTERY_OK) == 1);
     f.receive(temp6);
     CHECK(near(f.last(FIELD_TEMPERATURE), 11.8f));
+  }
+  {  // soil probe is published (moisture index 1 = 0 %)
+    Fixture f(0x18700793);
+    f.receive({0xe3, 0xae, 0x18, 0x70, 0x07, 0x93, 0x41, 0xff, 0xff, 0xff, 0x00, 0x00, 0x22, 0x12, 0x01, 0xff, 0xf2,
+               0x79});
+    CHECK(near(f.last(FIELD_TEMPERATURE), 22.1f) && near(f.last(FIELD_SOIL_MOISTURE), 0));
+    CHECK(f.count(FIELD_HUMIDITY) == 0 && f.count(FIELD_WIND_SPEED) == 0);
+  }
+  {  // air quality: recorded CO2 and HCHO/VOC frames
+    Fixture co2(0x7d28), voc(0x6e0f);
+    co2.receive({0xda, 0xb6, 0xd7, 0x82, 0xac, 0xd9, 0xa1, 0xad, 0x9a, 0xad, 0x9a, 0xad, 0x9a,
+                 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xe9, 0x9a, 0xaa, 0xaa, 0x00});
+    CHECK(near(co2.last(FIELD_CO2), 673) && co2.count(FIELD_TEMPERATURE) == 0);
+    voc.receive({0x3f, 0x2d, 0xc4, 0xa5, 0xaa, 0xaf, 0xb1, 0xaa, 0xa8, 0xaa, 0xa8, 0xaa, 0xa8,
+                 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xe9, 0xfe, 0xaa, 0xaa, 0x00});
+    CHECK(near(voc.last(FIELD_FORMALDEHYDE), 5) && near(voc.last(FIELD_VOC_LEVEL), 4));
+  }
+  {  // water leakage: recorded frames without and with alarm
+    Fixture f(0x80025288);
+    std::vector<uint8_t> m(26, 0xFF);
+    const uint8_t head[]{0xa6, 0xfb, 0x80, 0x02, 0x52, 0x88, 0x59, 0x70, 0, 0, 0, 0, 0, 0, 0, 0, 0x03};
+    memcpy(m.data(), head, sizeof(head));
+    f.receive(m);
+    CHECK(f.leak.values.size() == 1 && !f.leak.values.back());
+    m[7] = 0xb0;
+    f.receive(m);
+    CHECK(f.leak.values.size() == 2 && f.leak.values.back());
+  }
+  {  // lightning: recorded frame
+    Fixture f(0x1fa2);
+    f.receive({0x73, 0x69, 0xb5, 0x08, 0xaa, 0xa2, 0x90, 0xaa, 0xaa, 0xaa, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00});
+    CHECK(f.count(FIELD_LIGHTNING_COUNT) == 1 && near(f.last(FIELD_LIGHTNING_DISTANCE), 0));
+    CHECK(f.count(FIELD_TEMPERATURE) == 0 && f.count(FIELD_RAIN) == 0);
+  }
+  {  // other protocols: switch after the second Bresser packet and back again
+    const std::vector<uint8_t> wh31{0x30, 0xc3, 0x81, 0xd5, 0x5c, 0x2a, 0xcf};
+    fake_millis = 0;
+    Fixture f(0x300001c3, 0, EXTRA_FINEOFFSET);
+    CHECK(radio.bit_rate == 8210);
+    f.receive(temp6);
+    fake_millis += 12000;
+    f.hub.loop();
+    CHECK(radio.bit_rate == 8210);
+    f.receive(temp6);
+    f.hub.loop();
+    CHECK(radio.bit_rate == 17241 && radio.packet_length == 32);
+    radio.level = -80.0f;
+    fake_dio1 = HIGH;
+    f.hub.loop();
+    f.receive_raw(wh31);
+    CHECK(near(f.last(FIELD_TEMPERATURE), 6.9f) && near(f.last(FIELD_HUMIDITY), 92));
+    CHECK(near(f.last(FIELD_RSSI), -80.0f) && !f.low.values.back());
+    fake_dio1 = LOW;
+
+    // A failed switch is retried after a second, without receiving in between
+    radio.switch_result = -1;
+    fake_millis += 8000;
+    f.receive_raw(wh31);
+    CHECK(f.count(FIELD_TEMPERATURE) == 1);
+    radio.switch_result = 0;
+    radio.packet_length = 0;
+    f.hub.loop();
+    CHECK(radio.packet_length == 0);
+    fake_millis += 1000;
+    f.hub.loop();
+    CHECK(radio.bit_rate == 8210 && radio.packet_length == MSG_BUF_SIZE);
+  }
+  {  // watchdog resets the radio to Bresser while listening elsewhere: settings are applied again
+    fake_millis = 0;
+    Fixture f(ID6, 0, EXTRA_LACROSSE_TX35);
+    const int begins = radio.begin_count;
+    for (int i = 0; i < 11 * 600; i++) {
+      fake_millis += 100;
+      f.hub.loop();
+      f.hub.loop();
+      CHECK((radio.packet_length == 32) == (radio.bit_rate == 9579));
+    }
+    CHECK(radio.begin_count == begins + 1);
   }
   {  // missing radio: component fails instead of blocking the boot
     Fixture ok(ID6);

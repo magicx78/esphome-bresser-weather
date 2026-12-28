@@ -241,6 +241,27 @@ class WeatherSensor {
         */
         DecodeStatus    getMessage(void);
 
+#if defined(USE_SX1276)
+        /*!
+        \brief [ESPHome fork] Receive with other settings than those of begin(), on the same
+        frequency. Use receiveRaw() until the settings of begin() are restored.
+
+        \param bit_rate      bit rate in Baud
+        \param sync_word     two sync word bytes
+        \param length        packet length in bytes, without sync word
+
+        \returns RADIOLIB_ERR_NONE on success
+        */
+        int16_t setRadioProfile(uint32_t bit_rate, const uint8_t (&sync_word)[2], uint8_t length);
+
+        /*!
+        \brief [ESPHome fork] Non-blocking reception without decoding. Updates rssi.
+
+        \returns true if a packet was stored in buf
+        */
+        bool    receiveRaw(uint8_t *buf, size_t length);
+#endif
+
         /*!
         \brief Decode message
         Tries the available decoders until a decoding was successful.

@@ -9,6 +9,12 @@ import esphome.codegen as cg
 import esphome.config_validation as cv
 from esphome.components import sensor
 from esphome.const import (
+    DEVICE_CLASS_CARBON_DIOXIDE,
+    DEVICE_CLASS_DISTANCE,
+    DEVICE_CLASS_MOISTURE,
+    DEVICE_CLASS_PM1,
+    DEVICE_CLASS_PM10,
+    DEVICE_CLASS_PM25,
     DEVICE_CLASS_TEMPERATURE,
     DEVICE_CLASS_HUMIDITY,
     DEVICE_CLASS_WIND_SPEED,
@@ -28,6 +34,10 @@ from esphome.const import (
     UNIT_LUX,
     UNIT_DECIBEL_MILLIWATT,
     UNIT_EMPTY,
+    UNIT_KILOMETER,
+    UNIT_MICROGRAMS_PER_CUBIC_METER,
+    UNIT_PARTS_PER_BILLION,
+    UNIT_PARTS_PER_MILLION,
 )
 
 from . import (
@@ -48,6 +58,16 @@ CONF_UV = "uv"
 CONF_LIGHT = "light"
 CONF_RSSI = "rssi"
 CONF_BATTERY_OK = "battery_ok"
+CONF_GLOBE_TEMPERATURE = "globe_temperature"
+CONF_SOIL_MOISTURE = "soil_moisture"
+CONF_PM_1_0 = "pm_1_0"
+CONF_PM_2_5 = "pm_2_5"
+CONF_PM_10_0 = "pm_10_0"
+CONF_CO2 = "co2"
+CONF_FORMALDEHYDE = "formaldehyde"
+CONF_VOC_LEVEL = "voc_level"
+CONF_LIGHTNING_COUNT = "lightning_count"
+CONF_LIGHTNING_DISTANCE = "lightning_distance"
 
 FIELDS = {
     CONF_TEMPERATURE: (
@@ -137,6 +157,93 @@ FIELDS = {
             unit_of_measurement=UNIT_EMPTY,
             accuracy_decimals=0,
             entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+        ),
+    ),
+    CONF_GLOBE_TEMPERATURE: (
+        "FIELD_GLOBE_TEMPERATURE",
+        sensor.sensor_schema(
+            unit_of_measurement=UNIT_CELSIUS,
+            accuracy_decimals=1,
+            device_class=DEVICE_CLASS_TEMPERATURE,
+            state_class=STATE_CLASS_MEASUREMENT,
+        ),
+    ),
+    CONF_SOIL_MOISTURE: (
+        "FIELD_SOIL_MOISTURE",
+        sensor.sensor_schema(
+            unit_of_measurement=UNIT_PERCENT,
+            accuracy_decimals=0,
+            device_class=DEVICE_CLASS_MOISTURE,
+            state_class=STATE_CLASS_MEASUREMENT,
+        ),
+    ),
+    CONF_PM_1_0: (
+        "FIELD_PM_1_0",
+        sensor.sensor_schema(
+            unit_of_measurement=UNIT_MICROGRAMS_PER_CUBIC_METER,
+            accuracy_decimals=0,
+            device_class=DEVICE_CLASS_PM1,
+            state_class=STATE_CLASS_MEASUREMENT,
+        ),
+    ),
+    CONF_PM_2_5: (
+        "FIELD_PM_2_5",
+        sensor.sensor_schema(
+            unit_of_measurement=UNIT_MICROGRAMS_PER_CUBIC_METER,
+            accuracy_decimals=0,
+            device_class=DEVICE_CLASS_PM25,
+            state_class=STATE_CLASS_MEASUREMENT,
+        ),
+    ),
+    CONF_PM_10_0: (
+        "FIELD_PM_10_0",
+        sensor.sensor_schema(
+            unit_of_measurement=UNIT_MICROGRAMS_PER_CUBIC_METER,
+            accuracy_decimals=0,
+            device_class=DEVICE_CLASS_PM10,
+            state_class=STATE_CLASS_MEASUREMENT,
+        ),
+    ),
+    CONF_CO2: (
+        "FIELD_CO2",
+        sensor.sensor_schema(
+            unit_of_measurement=UNIT_PARTS_PER_MILLION,
+            accuracy_decimals=0,
+            device_class=DEVICE_CLASS_CARBON_DIOXIDE,
+            state_class=STATE_CLASS_MEASUREMENT,
+        ),
+    ),
+    CONF_FORMALDEHYDE: (
+        "FIELD_FORMALDEHYDE",
+        sensor.sensor_schema(
+            unit_of_measurement=UNIT_PARTS_PER_BILLION,
+            accuracy_decimals=0,
+            state_class=STATE_CLASS_MEASUREMENT,
+        ),
+    ),
+    CONF_VOC_LEVEL: (
+        "FIELD_VOC_LEVEL",
+        sensor.sensor_schema(
+            unit_of_measurement=UNIT_EMPTY,
+            accuracy_decimals=0,
+            state_class=STATE_CLASS_MEASUREMENT,
+        ),
+    ),
+    CONF_LIGHTNING_COUNT: (
+        "FIELD_LIGHTNING_COUNT",
+        sensor.sensor_schema(
+            unit_of_measurement=UNIT_EMPTY,
+            accuracy_decimals=0,
+            state_class=STATE_CLASS_TOTAL_INCREASING,
+        ),
+    ),
+    CONF_LIGHTNING_DISTANCE: (
+        "FIELD_LIGHTNING_DISTANCE",
+        sensor.sensor_schema(
+            unit_of_measurement=UNIT_KILOMETER,
+            accuracy_decimals=0,
+            device_class=DEVICE_CLASS_DISTANCE,
+            state_class=STATE_CLASS_MEASUREMENT,
         ),
     ),
 }

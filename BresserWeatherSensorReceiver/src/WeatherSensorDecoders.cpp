@@ -585,6 +585,10 @@ DecodeStatus WeatherSensor::decodeBresser6In1Payload(const uint8_t *msg, uint8_t
         sensor[slot].soil.temp_c = temp;
     }
 
+    // [ESPHome fork] Without a valid moisture index, soil.* was not filled in above
+    if (sensor[slot].s_type == SENSOR_TYPE_SOIL && (sensor[slot].w.humidity < 1 || sensor[slot].w.humidity > 16))
+        return DECODE_INVALID;
+
     // Update per-slot status flags
     // [ESPHome fork] Not for soil sensors: w and soil share a union, the flags would
     // overwrite soil.temp_c / soil.moisture.

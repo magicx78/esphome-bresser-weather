@@ -79,6 +79,8 @@ binary_sensor:
 
 ## Available fields
 
+Which sensor provides which field is listed in [`docs/protocols.md`](docs/protocols.md).
+
 Each `sensor:` block exposes the following optional fields. Omit fields
 your sensor doesn't transmit.
 
@@ -94,12 +96,19 @@ your sensor doesn't transmit.
 | `light` | lx | 7-in-1 with light sensor |
 | `rssi` | dBm | signal strength while the message is on air (diagnostic) |
 | `battery_ok` | 0/1 | battery flag (diagnostic); prefer `battery_low` below |
+| `globe_temperature` | °C | 8-in-1 |
+| `soil_moisture` | % | soil sensors |
+| `pm_1_0`, `pm_2_5`, `pm_10_0` | µg/m³ | air quality sensor PM |
+| `co2` | ppm | CO2 sensor |
+| `formaldehyde`, `voc_level` | ppb, 1-5 | HCHO/VOC sensor, 5 = very good air |
+| `lightning_count`, `lightning_distance` | –, km | lightning sensor |
 
 As `binary_sensor:`
 
 | Field | Notes |
 |---|---|
 | `battery_low` | on = transmitter reports a weak battery |
+| `leak` | on = water detected (leakage sensor) |
 
 Values outside of the sensors' measuring range are ignored. After `timeout`
 without reception, all values except `rain`, `battery_ok` and `battery_low`
@@ -131,9 +140,11 @@ of the raw fields:
 | `rst_pin` | int | — | SX1276 reset pin |
 | `dio0_pin` | int | — | SX1276 DIO0 (RX-done IRQ) |
 | `dio1_pin` | int | — | SX1276 DIO1 (FIFO level, RadioLib needs it) |
-| `decoders` | list | `[5in1, 6in1, 7in1]` | which decoders to enable |
+| `decoders` | list | all | `5in1`, `6in1`, `7in1`, `lightning`, `leakage`; all are received at the same time |
 | `max_sensors` | int | 8 | size of the receive table |
 | `timeout` | time | `30min` | values become unknown after this time without reception, `never` disables it |
+| `extra_protocols` | list | none | sensors of other brands: `fineoffset` (Ecowitt), `lacrosse_tx29`, `lacrosse_tx35`; the radio takes turns, see [`docs/protocols.md`](docs/protocols.md) |
+| `extra_listen_time` | time | `8s` | how long to listen to the other brands at a time |
 
 ### `sensor:` (per physical sensor)
 
